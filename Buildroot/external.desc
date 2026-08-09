@@ -1,0 +1,2 @@
+name: LOOPPAD_JACK
+desc: LoopPad_Jack — CS4270 ALSA card + JACK1/LV2 base platform (Raspberry Pi 4, arm64, PREEMPT_RT)

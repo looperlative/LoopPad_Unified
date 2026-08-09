@@ -1,0 +1,17 @@
+config BR2_PACKAGE_SWH_LV2
+	bool "swh-lv2"
+	select BR2_PACKAGE_LV2
+	select BR2_PACKAGE_FFTW
+	select BR2_PACKAGE_FFTW_SINGLE
+	help
+	  Steve Harris's LADSPA plugin collection ported to LV2. Around
+	  90 bundles: reverbs (plate, gverb), delays, comb filters,
+	  IIR/Butterworth filters, compressors (sc1-sc4), limiters,
+	  pitch shift, chorus, flanger, valve/tube distortion, DJ EQ.
+
+	  The mbeq and pitch_scale plugins use single-precision FFTW,
+	  which is why fftw-single is selected.
+
+	  Bundles are installed to /usr/lib/lv2.
+
+	  https://github.com/swh/lv2

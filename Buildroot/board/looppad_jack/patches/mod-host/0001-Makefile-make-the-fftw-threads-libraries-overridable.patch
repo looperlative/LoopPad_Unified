@@ -1,0 +1,48 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Fri, 7 Aug 2026 14:00:00 -0700
+Subject: [PATCH] Makefile: make the fftw threads libraries overridable
+
+The Makefile unconditionally adds -lfftw3_threads -lfftw3f_threads whenever
+fftw >= 3.3.5 is found. That assumes fftw was configured with *separate*
+threading libraries, which is only one of the two ways fftw can be built.
+
+fftw's configure has --with-combined-threads, which folds the threading
+symbols into libfftw3/libfftw3f and builds no libfftw3_threads at all.
+Buildroot selects that automatically when the toolchain has no OpenMP:
+
+    package/fftw/fftw.mk:
+    FFTW_COMMON_CONF_OPTS += $(if $(BR2_TOOLCHAIN_HAS_OPENMP),--without,--with)-combined-threads
+
+On such a build the link fails:
+
+    ld: cannot find -lfftw3_threads: No such file or directory
+    ld: cannot find -lfftw3f_threads: No such file or directory
+
+even though the symbols are present - fftw_init_threads and
+fftw_plan_with_nthreads are exported from libfftw3.so, which is already linked
+via `pkg-config --libs fftw3 fftw3f`.
+
+SKIP_FFTW335=1 already exists as an escape hatch, but that drops fftw support
+altogether and with it the tuner and spectrogram. Instead put the two libraries
+in a variable with `?=`, so default behaviour is unchanged for everyone and a
+combined-threads build can pass FFTW_THREADS_LIBS= to drop just those.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ Makefile | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/Makefile
++++ b/Makefile
+@@ -60,9 +60,10 @@
+ # include paths
+ INCS = $(shell pkg-config --cflags jack lilv-0)
+
++FFTW_THREADS_LIBS ?= -lfftw3_threads -lfftw3f_threads
+ ifneq ($(SKIP_FFTW335), 1)
+ ifeq ($(shell pkg-config --atleast-version=3.3.5 fftw3 fftw3f && echo true), true)
+-LIBS += $(shell pkg-config --libs-only-L fftw3 fftw3f) -lfftw3_threads -lfftw3f_threads $(shell pkg-config --libs fftw3 fftw3f)
++LIBS += $(shell pkg-config --libs-only-L fftw3 fftw3f) $(FFTW_THREADS_LIBS) $(shell pkg-config --libs fftw3 fftw3f)
+ INCS += $(shell pkg-config --cflags fftw3 fftw3f) -DHAVE_FFTW335
+ endif
+ endif

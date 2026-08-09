@@ -1,0 +1,23 @@
+# <device>          <mountpoint>  <type>   <options>                        <dump> <pass>
+# A/B layout: p1=boot p2=rootfsA p3=rootfsB p4=data
+# There is deliberately no entry for "/": the active rootfs is p2 or p3
+# depending on the slot, so any fixed device path here would be wrong half the
+# time. busybox mount is built without CONFIG_FEATURE_MOUNT_LABEL so LABEL= is
+# not an option either. The kernel already mounts root read-only via root= on
+# the cmdline, nothing remounts it, and no fsck runs at boot.
+/dev/mmcblk0p1     /boot         vfat     ro,defaults                      0      2
+/dev/mmcblk0p4     /data         ext4     rw,defaults,noatime,commit=60    0      2
+devpts             /dev/pts      devpts   defaults,gid=5,mode=620          0      0
+# JACK needs /dev/shm for its server sockets and shared memory. Without it
+# jackd dies at startup with "cannot stat() /dev/shm" / "cannot create server
+# sockets". devtmpfs does not create it, so S00mount mkdirs the mountpoint.
+tmpfs              /dev/shm      tmpfs    defaults,mode=1777,nosuid,nodev   0      0
+tmpfs              /root/.ssh    tmpfs    size=64k,mode=700                0      0
+tmpfs              /tmp          tmpfs    defaults,size=64M,mode=1777      0      0
+tmpfs              /run          tmpfs    defaults,size=16M,mode=0755      0      0
+# No entries for /var/log or /var/run: the skeleton makes them symlinks
+# (/var/log -> ../tmp, /var/run -> ../run), so mounting tmpfs on them stacks a
+# second tmpfs onto /tmp and /run - and the /var/log line remounts /tmp as
+# mode 0755, losing the 1777 set above. /var/lib IS a real directory, so it
+# does need its own tmpfs.
+tmpfs              /var/lib      tmpfs    defaults,size=8M,mode=0755       0      0

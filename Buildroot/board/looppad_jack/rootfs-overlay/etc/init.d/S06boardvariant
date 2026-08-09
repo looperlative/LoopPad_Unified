@@ -1,0 +1,212 @@
+#!/bin/sh
+# Pick the audio device-tree overlay to match the board we are actually on.
+#
+# One image boots two boards:
+#
+#   lp1      the Looperlative LP1 - CS4270 codec on I2S, plus the 4x4 I2C pad
+#   pisound  a plain Pi 4 with a Blokas Pisound HAT and no pad
+#
+# THEIR OVERLAYS CANNOT COEXIST. Both machine drivers claim the single
+# bcm2708-i2s.0 CPU DAI, with opposite clock roles - the CS4270 is master off a
+# 12.288 MHz crystal, the Pisound's ADC is master - and which one wins is not
+# deterministic. So exactly one dtoverlay= line goes into /boot/looppad-board.txt,
+# which config.txt pulls in with `include`. The firmware reads that at the NEXT
+# boot, so a mismatch costs one reboot, done here before anything else has
+# started.
+#
+# LP1 IS THE SAFE DEFAULT AND THE STABLE ATTRACTOR. A Pisound always announces
+# itself: it is a HAT with an ID EEPROM, which the firmware reads before the
+# kernel starts and exposes at /proc/device-tree/hat/, no overlay required. An
+# LP1 has nothing to announce. So "no evidence of anything" is the LP1's normal
+# signature when the wrong overlay is loaded, and resolving that to lp1 means
+# detection converges after at most one switch instead of ping-ponging.
+#
+# Manual override, for a Pisound whose EEPROM will not read:
+#
+#     echo pisound > /data/config/board_variant     (or lp1, or delete for auto)
+#
+# See Buildroot/README.md, "Two boards, one image".
+
+[ "$1" = "start" ] || exit 0
+
+BOARD_FILE="/boot/looppad-board.txt"
+COUNT_FILE="/data/.board-switch"
+OVERRIDE="/data/config/board_variant"
+MAX_SWITCHES=2
+
+overlay_for() {
+    case "$1" in
+        pisound) echo "dtoverlay=pisound" ;;
+        *)       echo "dtoverlay=looppad-cs4270" ;;
+    esac
+}
+
+# --- Evidence ---------------------------------------------------------------
+
+# LP1 evidence #1, and the strong one: the CS4270 itself.
+#
+# NOT a bare i2cdetect. i2cdetect prints UU whenever an i2c CLIENT is registered
+# at the address, which the LP1 overlay does from the device tree whether or not
+# the driver's probe succeeded. On a Pisound booted with the LP1 overlay the
+# client is there, the probe failed -121 (no chip answered), and a naive probe
+# would report a CS4270 that does not exist - the worst false positive in this
+# whole script. When a client exists, the DRIVER LINK is the presence test.
+cs4270_present() {
+    if [ -d /sys/bus/i2c/devices/1-0048 ]; then
+        i=0
+        while [ $i -lt 20 ] && [ ! -e /sys/bus/i2c/devices/1-0048/driver ]; do
+            sleep 0.1; i=$((i + 1))
+        done
+        [ -e /sys/bus/i2c/devices/1-0048/driver ]
+    else
+        # No client registered, so 0x48 is free and a real bus probe means
+        # something. Match only "48", never "UU": a UU cannot legitimately
+        # happen in this branch, and if it does then something unexpected owns
+        # the address and it is not our codec.
+        i2cdetect -y 1 0x48 0x48 2>/dev/null | grep -qE '(^| )48( |$)'
+    fi
+}
+
+# LP1 evidence #2: the 4x4 pad's LED drivers. CORROBORATING ONLY.
+#
+# These chips sit behind a GPIO 27 reset that nothing has pulsed this early in
+# boot (padd does it, in pad_led_init). If the board holds that line low they
+# are in reset and will not ACK, so a negative result proves nothing and must
+# never on its own be read as "not an LP1".
+pad_present() {
+    i2cdetect -y 1 0x20 0x24 2>/dev/null | grep -qE '(^| )(20|24)( |$)'
+}
+
+# Pisound evidence: the HAT ID EEPROM. Read by the firmware before the kernel
+# starts, so it is independent of every overlay and of i2c-1. Device-tree
+# strings are NUL-terminated.
+hat_is_pisound() {
+    [ -r /proc/device-tree/hat/product ] || return 1
+    _p=$(tr -d '\0' < /proc/device-tree/hat/product 2>/dev/null)
+    _v=$(tr -d '\0' < /proc/device-tree/hat/vendor  2>/dev/null)
+    case "$(printf '%s %s' "${_p}" "${_v}" | tr 'A-Z' 'a-z')" in
+        *pisound*|*blokas*) return 0 ;;
+    esac
+    return 1
+}
+
+# Which audio overlay is loaded RIGHT NOW, from the live device tree rather than
+# from the board file - the file describes the next boot, and in the unconverged
+# state the two differ. Note the two different paths: pisound.dtbo targets
+# &sound (i.e. /soc/sound), while looppad-cs4270 uses target-path="/" and so
+# creates /sound.
+running_dt() {
+    if [ -r /proc/device-tree/soc/sound/compatible ] &&
+       tr -d '\0' < /proc/device-tree/soc/sound/compatible | grep -q blokaslabs; then
+        echo pisound
+    elif [ -r /proc/device-tree/sound/compatible ] &&
+         tr -d '\0' < /proc/device-tree/sound/compatible | grep -q looperlative; then
+        echo lp1
+    else
+        echo none
+    fi
+}
+
+# --- Detection --------------------------------------------------------------
+#
+# Precedence:
+#   0. the override file                      -> unconditionally
+#   1. a CS4270 answers, or the pad answers   -> lp1   (never brick a working LP1)
+#   2. the HAT EEPROM says Pisound            -> pisound
+#   3. no evidence at all                     -> lp1   (the safe default)
+#
+# Rule 1 before rule 2 means no HAT EEPROM anywhere can take audio away from a
+# board whose codec is answering. It cannot false-positive on a real Pisound:
+# that board has nothing on i2c-1 at all.
+detect() {
+    case "$(cat "${OVERRIDE}" 2>/dev/null | tr -d ' \t\n' | tr 'A-Z' 'a-z')" in
+        lp1)     echo "board-variant: ${OVERRIDE} forces lp1" >&2;     echo lp1;     return ;;
+        pisound) echo "board-variant: ${OVERRIDE} forces pisound" >&2; echo pisound; return ;;
+    esac
+
+    if cs4270_present || pad_present; then
+        if hat_is_pisound; then
+            echo "board-variant: WARNING - found both an answering CS4270/pad on" \
+                 "i2c-1 and a Pisound HAT EEPROM. Choosing lp1." >&2
+        fi
+        echo lp1
+        return
+    fi
+
+    if hat_is_pisound; then
+        echo pisound
+        return
+    fi
+
+    echo lp1
+}
+
+WANT="$(detect)"
+DT="$(running_dt)"
+
+echo "${WANT}" > /run/looppad-variant
+echo "${DT}"   > /run/looppad-dt
+echo "board-variant: detected ${WANT}, running overlay ${DT}"
+
+WANT_LINE="$(overlay_for "${WANT}")"
+HAVE_LINE="$(grep -m1 '^dtoverlay=' "${BOARD_FILE}" 2>/dev/null)"
+
+if [ "${WANT_LINE}" = "${HAVE_LINE}" ]; then
+    # Converged. Clearing the counter re-arms the budget so a genuine hardware
+    # swap later still gets its switch.
+    rm -f "${COUNT_FILE}"
+    exit 0
+fi
+
+# --- Switch -----------------------------------------------------------------
+#
+# Every failure below aborts the SWITCH, not the boot: a device that cannot
+# change overlays should still come up on whatever it has.
+
+if ! mountpoint -q /data; then
+    echo "board-variant: /data not mounted, refusing to switch overlays without" \
+         "a durable loop guard"
+    exit 0
+fi
+
+n=$(cat "${COUNT_FILE}" 2>/dev/null | tr -cd 0-9)
+[ -n "${n}" ] || n=0
+if [ "${n}" -ge "${MAX_SWITCHES}" ]; then
+    echo "board-variant: already switched ${n}x without converging - detection is" \
+         "unstable. Staying on '${HAVE_LINE:-<none>}'. Write lp1 or pisound to" \
+         "${OVERRIDE} to force, then clear ${COUNT_FILE}."
+    exit 0
+fi
+
+# Bump the counter BEFORE rebooting, and sync it. /data is mounted commit=60, so
+# an unsynced increment followed by `reboot -f` is lost - and a lost counter is
+# a re-armed loop.
+echo $((n + 1)) > "${COUNT_FILE}"
+sync
+
+if ! mount -o remount,rw /boot 2>/dev/null; then
+    echo "board-variant: /boot not writable, cannot switch overlays"
+    exit 0
+fi
+
+# Write-then-rename: a power cut leaves either the old line or the new one,
+# never a zero-length file. A zero-length looppad-board.txt boots with no audio
+# overlay at all.
+if ! { printf '%s\n' "${WANT_LINE}" > "${BOARD_FILE}.new" && \
+       mv -f "${BOARD_FILE}.new" "${BOARD_FILE}"; }; then
+    echo "board-variant: failed to write ${BOARD_FILE}"
+    rm -f "${BOARD_FILE}.new"
+    mount -o remount,ro /boot 2>/dev/null || true
+    exit 0
+fi
+
+sync
+mount -o remount,ro /boot 2>/dev/null || true
+
+echo "board-variant: switched to ${WANT_LINE} (attempt $((n + 1))/${MAX_SWITCHES}), rebooting"
+sync
+
+# reboot -f, not reboot: we are inside rcS, and signalling init while it is
+# still running the S-scripts is not an ordering worth depending on. Everything
+# has been synced and /boot is back to ro.
+reboot -f

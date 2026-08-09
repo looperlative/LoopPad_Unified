@@ -1,0 +1,56 @@
+#!/bin/sh
+# Mount virtual filesystems first, then apply /etc/fstab.
+# BusyBox init does NOT mount proc/sys automatically.
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mkdir -p /dev/pts
+mkdir -p /dev/shm        # JACK server sockets; see fstab
+mkdir -p /boot
+mount -a 2>/dev/null || true
+
+# Bring up loopback. Nothing else does: Buildroot's stock S40network (which ran
+# `ifup -a` over an /etc/network/interfaces containing only lo) is deleted in
+# post-build.sh, and S10network/S11ethernet handle wlan0/eth0 only.
+#
+# Without this, lo stays DOWN with no address and every localhost service is
+# unreachable - a listening socket shows up in netstat but connect() to
+# 127.0.0.1 times out. mod-ui talks to mod-host over 127.0.0.1:5555, so the
+# whole MOD stack fails in a way that looks like mod-host being broken.
+ip link set lo up 2>/dev/null || true
+# Populate tmpfs /root/.ssh from every key source that exists.
+#
+# /root/.ssh is tmpfs (the rootfs is read-only), so this runs on every boot.
+# Three sources, any or all of which may be absent - an image with no key at all
+# is a normal, supported state, and NOTHING HERE MAY FAIL THE BOOT:
+#
+#   /etc/ssh/authorized_keys.root   baked into the image at build time. Not in
+#                                   the published source (it is gitignored), so
+#                                   release images have none; a private build
+#                                   that drops a key there still works.
+#   /data/config/authorized_keys    persistent, survives reflashing the rootfs.
+#                                   This is the one that keeps you in.
+#   /boot/authorized_keys           what you put on the FAT partition from a PC
+#                                   before first boot. Copied to /data so it
+#                                   keeps working if you later remove it.
+#
+# sort -u because the same key usually appears in more than one of them.
+#
+# With no key anywhere the file ends up empty and SSH simply refuses. Root has
+# no password, so the HDMI console is the way back in.
+mkdir -p /root/.ssh
+: > /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+
+if [ -f /boot/authorized_keys ] && [ -d /data/config ]; then
+    if ! cmp -s /boot/authorized_keys /data/config/authorized_keys; then
+        cat /boot/authorized_keys >> /data/config/authorized_keys 2>/dev/null || true
+        chmod 600 /data/config/authorized_keys 2>/dev/null || true
+    fi
+fi
+
+for f in /etc/ssh/authorized_keys.root /data/config/authorized_keys /boot/authorized_keys; do
+    [ -f "$f" ] && cat "$f"
+done 2>/dev/null | sort -u | grep -v '^[[:space:]]*$' \
+    > /root/.ssh/authorized_keys.tmp 2>/dev/null || true
+mv -f /root/.ssh/authorized_keys.tmp /root/.ssh/authorized_keys 2>/dev/null || true
+chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true

@@ -1,0 +1,19 @@
+config BR2_PACKAGE_JACK_EXAMPLE_TOOLS
+	bool "jack-example-tools"
+	depends on BR2_PACKAGE_JACK1 || BR2_PACKAGE_JACK2
+	select BR2_PACKAGE_ALSA_LIB
+	help
+	  Command-line tools for JACK: jack_lsp, jack_connect,
+	  jack_disconnect, jack_bufsize, jack_samplerate, jack_wait,
+	  jack_metro, jack_transport, jack_iodelay, jack_midi_dump and
+	  friends.
+
+	  These were split out of jack1 upstream, so jack1 0.126.0 does
+	  not build them and Buildroot's jack1 package installs only the
+	  jackd daemon. Enable this to get the tools back without
+	  switching to jack2.
+
+	  https://github.com/jackaudio/jack-example-tools
+
+comment "jack-example-tools needs jack1 or jack2"
+	depends on !BR2_PACKAGE_JACK1 && !BR2_PACKAGE_JACK2

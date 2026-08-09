@@ -1,0 +1,25 @@
+config BR2_PACKAGE_MOD_HOST
+	bool "mod-host"
+	depends on BR2_PACKAGE_JACK1
+	select BR2_PACKAGE_LILV
+	select BR2_PACKAGE_LV2
+	select BR2_PACKAGE_READLINE
+	select BR2_PACKAGE_FFTW
+	select BR2_PACKAGE_FFTW_SINGLE
+	select BR2_PACKAGE_FFTW_DOUBLE
+	help
+	  MOD Audio's LV2 host, driven over a TCP socket (5555, with
+	  feedback on 5556). This is the plugin host mod-ui controls.
+
+	  Usable standalone with netcat:
+
+	    echo "add http://lv2plug.in/plugins/eg-amp 0" | nc localhost 5555
+
+	  Needs both single and double precision FFTW: the Makefile links
+	  -lfftw3_threads and -lfftw3f_threads for the tuner and
+	  spectrogram, gated on fftw >= 3.3.5.
+
+	  https://github.com/mod-audio/mod-host
+
+comment "mod-host needs jack1"
+	depends on !BR2_PACKAGE_JACK1

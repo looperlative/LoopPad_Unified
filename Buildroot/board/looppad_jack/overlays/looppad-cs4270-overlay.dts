@@ -1,0 +1,74 @@
+/*
+ * Device-tree overlay for the LoopPad_Jack CS4270 sound card.
+ *
+ * Enables the Pi I2S controller, instantiates the CS4270 codec on i2c1, and
+ * adds the machine-driver "sound" node. Loaded by the firmware via
+ * `dtoverlay=looppad-cs4270` in config.txt.
+ *
+ * Hardware: CS4270 at I2C 0x48 is the I2S clock master (12.288 MHz crystal);
+ * the Pi I2S block is the clock consumer. GPIO17 is the codec reset (active low).
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	/* Enable the Pi I2S (PCM) controller */
+	fragment@0 {
+		target = <&i2s>;
+		__overlay__ {
+			status = "okay";
+		};
+	};
+
+	/* CS4270 codec on i2c1 */
+	fragment@1 {
+		target = <&i2c1>;
+		__overlay__ {
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "okay";
+
+			cs4270: cs4270@48 {
+				compatible = "cirrus,cs4270";
+				reg = <0x48>;
+				/*
+				 * GPIO17 = codec RST. Declared GPIO_ACTIVE_HIGH (0), NOT
+				 * active-low, despite RST being an active-low pin in the
+				 * hardware sense. The cs4270 binding says this pin "will be
+				 * deasserted before communication to the codec starts", and
+				 * the driver implements that by setting the gpiod logical
+				 * value to 1 just before the first I2C read. So logical 1
+				 * must map to physical HIGH = codec running, which is what
+				 * ACTIVE_HIGH gives. The in-tree user of this binding
+				 * (pxa300-raumfeld-tuneable-clock.dtsi) declares it the same
+				 * way. pusalp1 drives the same pin low-then-high by hand
+				 * (codecs.c, codec_lp1b_init).
+				 *
+				 * With ACTIVE_LOW here the driver holds the codec in reset
+				 * and then tries to talk to it:
+				 *   cs4270 1-0048: failed to read i2c at addr 48
+				 *   cs4270 1-0048: probe ... failed with error -121
+				 */
+				reset-gpios = <&gpio 17 0>;
+				#sound-dai-cells = <0>;
+				status = "okay";
+			};
+		};
+	};
+
+	/* Machine driver: binds bcm2835-i2s (consumer) to cs4270 (master) */
+	fragment@2 {
+		target-path = "/";
+		__overlay__ {
+			looppad_sound: sound {
+				compatible = "looperlative,looppad-card";
+				i2s-controller = <&i2s>;
+				audio-codec = <&cs4270>;
+				status = "okay";
+			};
+		};
+	};
+};

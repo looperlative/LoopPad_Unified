@@ -1,0 +1,91 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Sat, 8 Aug 2026 17:10:00 -0700
+Subject: [PATCH] effects: close the JACK client before freeing what the process
+ callback touches
+
+effects_remove() frees an effect's port buffers, port structs, LV2 features and
+lilv instance while that effect's JACK process thread can still be running, and
+only closes the client afterwards. Removing a plugin from the UI therefore
+SIGSEGVs mod-host, intermittently.
+
+Caught in a core with both threads visible:
+
+  tid 264  main -> socket_run -> protocol_parse -> effects_remove_cb
+                -> effects_remove          effects.c:5871
+  tid 295  ProcessPlugin                   effects.c:2014  -> memset -> SIGSEGV
+
+5871 is the line immediately after
+
+    free(effect->ports[i]->buffer);                             /* 5870 */
+
+and 2014 is
+
+    memset(effect->input_audio_ports[i]->buffer, 0, sizeof(float) * nframes);
+
+The freeing thread still held the freed pointer in a register, and it was the
+exact address the RT thread faulted on. Both threads were on the same effect.
+The buffers are mod_calloc(g_sample_rate, sizeof(float)) = 192 kB, which is over
+glibc's mmap threshold, so free() munmaps them immediately and the next touch is
+a hard SEGV_MAPERR rather than silent corruption.
+
+The existing guard is jack_deactivate(), called much earlier:
+
+    5636  jack_deactivate(effect->jack_client)   graph removal only
+    5870  free(effect->ports[i]->buffer)         RT thread may still be running
+    5872  free(effect->ports[i])
+    5894  lilv_instance_free()                   ProcessPlugin runs the instance
+    5897  jack_client_close()                    only here does the thread die
+
+jack_deactivate() is not a thread join. It takes the client out of the graph,
+but the client's process thread stays alive and a callback already in flight
+runs to completion. Everything between the deactivate and the close is
+unguarded.
+
+Close the client at the top of the per-effect cleanup instead, so the process
+thread is gone before anything it touches is freed. Nothing between the old and
+new call sites uses the client - grepping the range for jack_ matches only the
+call being moved - so this is a pure reordering.
+
+It also fixes a second hazard in the same window: FreeFeatures() calls
+worker_finish(&effect->worker) and ProcessPlugin() uses effect->worker, so the
+worker could be torn down under a live callback too.
+
+jack_client is set to NULL after closing so a stale handle cannot be reused;
+InstanceExist() is only evaluated as the loop guard, before this point, and
+InstanceDelete() zeroes the whole struct at the end of the iteration.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ src/effects.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -5819,6 +5819,17 @@
+         {
+             effect = &g_effects[j];
+ 
++            /* Close the JACK client before freeing anything the process
++               callback touches. jack_deactivate() above only removes the
++               client from the graph; it does not join the client's process
++               thread, so a ProcessPlugin() already in flight keeps running.
++               Only jack_client_close() makes that thread go away. */
++            if (effect->jack_client)
++            {
++                jack_client_close(effect->jack_client);
++                effect->jack_client = NULL;
++            }
++
+ #ifdef WITH_EXTERNAL_UI_SUPPORT
+             if (effect->ui_libhandle != NULL)
+             {
+@@ -5893,9 +5904,6 @@
+                 lilv_instance_deactivate(effect->lilv_instance);
+             lilv_instance_free(effect->lilv_instance);
+ 
+-            if (effect->jack_client)
+-                jack_client_close(effect->jack_client);
+-
+             free(effect->audio_ports);
+             free(effect->input_audio_ports);
+             free(effect->output_audio_ports);

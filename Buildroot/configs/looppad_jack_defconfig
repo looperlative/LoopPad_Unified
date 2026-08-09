@@ -1,0 +1,176 @@
+# LoopPad_Jack Buildroot configuration
+# Raspberry Pi 4, 64-bit (aarch64) userspace, PREEMPT_RT kernel (rpi-6.12.y)
+# Base platform: CS4270 ALSA sound card + JACK1 + LV2/lilv for a serial
+# LV2 effects chain. No pusalp1 / no /dev/mem audio path.
+
+# Architecture: ARM Cortex-A72 (Pi 4), 64-bit
+BR2_aarch64=y
+BR2_cortex_a72=y
+
+# Toolchain: internal buildroot toolchain with glibc
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+BR2_TOOLCHAIN_BUILDROOT_WCHAR=y
+BR2_TOOLCHAIN_BUILDROOT_LOCALE=y
+BR2_TOOLCHAIN_BUILDROOT_THREADS=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+
+# System
+BR2_TARGET_GENERIC_HOSTNAME="looppad"
+BR2_TARGET_GENERIC_ISSUE="LoopPad_Jack"
+BR2_TARGET_GENERIC_ROOT_PASSWD=""
+BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW=n
+BR2_TARGET_GENERIC_USERS="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/users.table"
+BR2_SYSTEM_DEFAULT_PATH="/bin:/sbin:/usr/bin:/usr/sbin"
+BR2_SYSTEM_BIN_SH_BUSYBOX=y
+
+# Init system: BusyBox init (fastest boot)
+BR2_INIT_BUSYBOX=y
+# Allow non-BusyBox packages that overlap with BusyBox applets (e.g. i2c-tools)
+BR2_PACKAGE_BUSYBOX_SHOW_OTHERS=y
+
+# Kernel: local raspberrypi/linux rpi-6.12.y tree via OVERRIDE_SRCDIR.
+# board/looppad_jack/local.mk sets LINUX_OVERRIDE_SRCDIR; Buildroot rsyncs
+# build/linux into output/build/linux-custom/ instead of downloading.
+# PREEMPT_RT is in-tree in 6.12 (no external patch); enabled via kernel.fragment.
+# The version string is Buildroot bookkeeping only — source is not downloaded.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION=y
+BR2_LINUX_KERNEL_CUSTOM_VERSION_VALUE="6.12.20"
+# Toolchain kernel headers track the built kernel (6.12 series)
+BR2_KERNEL_HEADERS_AS_KERNEL=y
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_12=y
+BR2_LINUX_KERNEL_USE_DEFCONFIG=y
+BR2_LINUX_KERNEL_DEFCONFIG="bcm2711"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/kernel.fragment"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+# arm64 uncompressed kernel image (firmware loads it as kernel8.img)
+BR2_LINUX_KERNEL_IMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+# arm64 device tree lives under arch/arm64/boot/dts/broadcom/
+BR2_LINUX_KERNEL_INTREE_DTS_NAME="broadcom/bcm2711-rpi-4-b"
+# Override file tells Buildroot to rsync build/linux instead of downloading
+BR2_PACKAGE_OVERRIDE_FILE="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/local.mk"
+
+# Raspberry Pi GPU firmware (start4.elf, fixup4.dat, overlays)
+BR2_PACKAGE_RPI_FIRMWARE=y
+BR2_PACKAGE_RPI_FIRMWARE_VARIANT_PI4=y
+BR2_PACKAGE_RPI_FIRMWARE_INSTALL_DTB_OVERLAYS=y
+BR2_PACKAGE_RPI_FIRMWARE_CONFIG_FILE="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/config.txt"
+
+# --- Audio: ALSA userspace ---
+BR2_PACKAGE_ALSA_LIB=y
+BR2_PACKAGE_ALSA_LIB_DEVDIR="/dev/snd"
+BR2_PACKAGE_ALSA_LIB_PCM=y
+BR2_PACKAGE_ALSA_LIB_MIXER=y
+BR2_PACKAGE_ALSA_LIB_SEQ=y
+BR2_PACKAGE_ALSA_LIB_RAWMIDI=y
+BR2_PACKAGE_ALSA_UTILS=y
+BR2_PACKAGE_ALSA_UTILS_ACONNECT=y
+BR2_PACKAGE_ALSA_UTILS_AMIXER=y
+BR2_PACKAGE_ALSA_UTILS_ALSACTL=y
+BR2_PACKAGE_ALSA_UTILS_APLAY=y
+BR2_PACKAGE_ALSA_UTILS_SPEAKER_TEST=y
+
+# --- JACK1 audio server (runs on the CS4270 card, hw:0) ---
+BR2_PACKAGE_JACK1=y
+# jack_lsp, jack_connect, jack_iodelay, ... (split out of jack1 upstream)
+BR2_PACKAGE_JACK_EXAMPLE_TOOLS=y
+
+# --- LV2 plugin stack (for the in-process multi-plugin host client) ---
+BR2_PACKAGE_LV2=y
+BR2_PACKAGE_LILV=y
+# jalv: minimal LV2 host, one plugin per JACK client (see package/jalv)
+BR2_PACKAGE_JALV=y
+# LV2 plugin collections
+#
+# MDA_LV2 is deliberately OFF. It installs drobilla's 36 mda plugins, which are
+# the same 36 effects as MOD's mda fork in /data/mod/lv2 - but under
+# http://drobilla.net/plugins/mda/ URIs and with no modgui, so mod-ui listed
+# every mda effect twice: once with a real pedal UI and once with generic
+# sliders. Two identical-sounding entries per effect made the browser hard to
+# use and taught nothing. The MOD fork is built by tools/modplugins/ and lives
+# on /data, so nothing is lost by dropping this. Saves ~3.3 MiB.
+# BR2_PACKAGE_MDA_LV2 is not set
+# SWH_LV2 is deliberately OFF, same reasoning as MDA_LV2 above. Buildroot's
+# package gives 107 swh plugins, all rendering as generic sliders because
+# upstream swh has no modgui. MOD's swh-lv2 fork carries real pedal UIs for
+# nine of them (tapeDelay, revdelay, phasers, shaper, decimator, delayorama,
+# harmonicGen, analogue_osc, vynil) and is built by tools/modplugins/ into
+# /data/mod/lv2. The URIs are IDENTICAL to upstream, so the two cannot coexist
+# - enabling both puts 106 duplicate entries in the plugin browser.
+# Trade: 106 of the 107 plugins are kept; only `offset` is lost.
+# BR2_PACKAGE_SWH_LV2 is not set
+
+# --- MOD Audio ecosystem (mod-host + mod-ui) ---
+BR2_PACKAGE_MOD_HOST=y
+BR2_PACKAGE_MOD_UI=y
+# mod-ui Python deps. NOTE: python-tornado4 (4.3) is required and is mutually
+# exclusive with BR2_PACKAGE_PYTHON_TORNADO (6.x) - see package/python-tornado4.
+BR2_PACKAGE_PYTHON3=y
+# Python stdlib modules mod-ui needs. These are separate Buildroot options and
+# are NOT on by default; without zlib mod-ui dies at import with
+# "ModuleNotFoundError: No module named 'zlib'". Note that changing these does
+# not by itself trigger a python3 rebuild - dirclean python3 if you add one.
+BR2_PACKAGE_PYTHON3_ZLIB=y
+BR2_PACKAGE_PYTHON3_SSL=y
+BR2_PACKAGE_PYTHON_TORNADO4=y
+BR2_PACKAGE_PYTHON_PYSERIAL=y
+BR2_PACKAGE_PYTHON_AGGDRAW=y
+BR2_PACKAGE_PYTHON_PILLOW=y
+BR2_PACKAGE_PYTHON_PYCRYPTODOMEX=y
+# lilv selects serd + sord + sratom automatically
+
+# --- I2C (codec control bus; i2cdetect for bring-up) ---
+BR2_PACKAGE_I2C_TOOLS=y
+
+# --- Networking ---
+BR2_PACKAGE_IPROUTE2=y
+BR2_PACKAGE_WPA_SUPPLICANT=y
+BR2_PACKAGE_WPA_SUPPLICANT_NL80211=y
+BR2_PACKAGE_WPA_SUPPLICANT_CLI=y
+BR2_PACKAGE_HOSTAPD=y
+BR2_PACKAGE_DNSMASQ=y
+BR2_PACKAGE_DHCPCD=y
+BR2_PACKAGE_IW=y
+BR2_PACKAGE_WIRELESS_REGDB=y
+BR2_PACKAGE_CHRONY=y
+
+# --- System tools ---
+BR2_PACKAGE_HTOP=y
+BR2_PACKAGE_PROCPS_NG=y
+
+# WiFi firmware for Raspberry Pi 4 (BCM43455 / CYW43455)
+BR2_PACKAGE_LINUX_FIRMWARE=y
+BR2_PACKAGE_LINUX_FIRMWARE_BCM43455=y
+
+# --- SSH (Dropbear: lightweight) ---
+BR2_PACKAGE_DROPBEAR=y
+
+# --- Raspberry Pi userland (vcgencmd — handy for debugging DT overlays) + EEPROM ---
+BR2_PACKAGE_RPI_USERLAND=y
+BR2_PACKAGE_RPI_EEPROM=y
+
+# --- LoopPad_Jack sound card (custom ASoC machine driver, out-of-tree module) ---
+BR2_PACKAGE_LOOPPAD_SOUNDCARD=y
+
+# --- LoopPad 4x4 button/LED pad (padd; mod-ui's HMI, see /etc/init.d/S59padd) ---
+BR2_PACKAGE_LOOPPAD_PAD=y
+
+# --- Rootfs ---
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+BR2_TARGET_ROOTFS_EXT2_SIZE="512M"
+
+# Board hooks and overlay
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/post-build.sh"
+BR2_ROOTFS_DEVICE_TABLE="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/rootfs-permissions.txt"
+BR2_ROOTFS_USERS_TABLES="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/users.table"
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/patches"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_LOOPPAD_JACK_PATH)/board/looppad_jack/post-image.sh"
+
+# genimage tool for SD card image creation + host dtc for our DT overlay
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_MTOOLS=y
+BR2_PACKAGE_HOST_DTC=y

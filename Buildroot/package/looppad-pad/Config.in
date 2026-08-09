@@ -1,0 +1,19 @@
+config BR2_PACKAGE_LOOPPAD_PAD
+	bool "looppad-pad"
+	select BR2_PACKAGE_I2C_TOOLS
+	help
+	  padd, the daemon that drives the LoopPad 4x4 button/LED pad and
+	  presents it to mod-ui as the device's HMI.
+
+	  Effects are assigned to buttons through the web UI's normal "address
+	  to hardware" dialog; the LED behind each button is dark when nothing
+	  is assigned, green when the effect is on and red when it is bypassed.
+
+	  Requires /etc/mod-hardware-descriptor.json to declare the 16
+	  actuators, and mod-ui to be started with MOD_DEV_HMI=0 and
+	  MOD_HMI_SERIAL_PORT pointing at the pty padd creates (see
+	  /etc/init.d/S59padd and S66modui).
+
+	  Talks to the two LED-driver chips over /dev/i2c-1 and pulses their
+	  reset line via /dev/mem, so it needs CONFIG_DEVMEM=y without
+	  CONFIG_STRICT_DEVMEM.

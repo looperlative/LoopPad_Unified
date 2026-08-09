@@ -1,0 +1,118 @@
+#!/bin/sh
+# Start the JACK1 audio server on the CS4270 card.
+#
+# NOTE THE DEVICE IS plughw, NOT hw. This is not cosmetic - it is a fix.
+#
+# On hw, JACK's capture stream carries ~29 dB more noise than the hardware
+# actually produces. Measured on the same ADC, same S24_LE format, same rate
+# and period:
+#
+#     arecord (RW access)   peak -70.8 dBFS  rms -85.1 dBFS  top bit 12
+#     jackd   (hw)          peak -42.0 dBFS  rms -46   dBFS  top bit 17
+#
+# The jackd peak sits at exactly 2^-7 on every single period - a hard ceiling
+# at bit 17, with the bits below it random. That is not a signal, it is five
+# bits of garbage under the audio, the signature of an MMAP capture buffer
+# read without proper cache invalidation on this non-coherent DMA path.
+#
+# It is inaudible on a straight input->output pass, which is why the analog
+# path always "sounded correct". Put a reverb after it and the noise gets
+# smeared into a continuous audible wash - that was diagnosed for a long time
+# as an LV2 plugin bug (MDA Ambience) before being traced here. The plugins
+# were innocent; every one of them sits downstream of this.
+#
+# THE CARD IS NAMED, NOT NUMBERED: plughw:CARD=LooperlativeLP1. A USB Launchpad
+# plugged in at boot registers before the machine driver and takes card 0, and
+# plughw:0 then opens a grid of buttons - "Cannot open PCM device for playback",
+# jackd exits, and mod-host and mod-ui never start. cmdline.txt pins
+# snd_usb_audio to index 1 as well; this is the belt to that pair of braces.
+#
+# The plug layer is the part that matters below, not the number.
+#
+# plughw routes capture through the ALSA plug layer and the noise floor
+# drops to the hardware's own -70 dBFS. Verify after any change with:
+#
+#     /tmp/lv2chain -v http://lv2plug.in/plugins/eg-amp
+#
+# 'in peak' must read ~0.0001. If it reads 0.0078, the bug is back.
+#
+# The serial LV2 effects chain is a separate JACK client (a future app under
+# ~/Sources/LoopPad_Jack/) that connects to this server and runs the whole
+# chain in one callback. Tune PERIOD/NPERIODS down toward the xrun floor for
+# the lowest latency your chain can sustain.
+
+PIDFILE="/run/jackd.pid"
+LOGFILE="/var/log/jackd.log"
+
+# WHICH CARD: written by S45sound into /run/looppad-card once it has confirmed
+# the card actually registered. Two boards share this image - the LP1's CS4270
+# ("LooperlativeLP1") and a Blokas Pisound ("pisound") - see S06boardvariant.
+# The scan is the fallback for running this script by hand after an S45sound
+# stop, and keeps the LP1-first order used everywhere else.
+#
+# plughw stays on BOTH boards. The capture-noise bug documented above is a
+# property of the bcm2835-i2s DMA path, not of the CS4270: the Pisound feeds the
+# same block through the same non-coherent DMA and is exposed to the identical
+# bug. Do not "optimise" this to hw on the Pisound because it is a different
+# codec - run the lv2chain check above there too.
+CARD_ID="$(cat /run/looppad-card 2>/dev/null)"
+if [ -z "${CARD_ID}" ]; then
+    for id in LooperlativeLP1 pisound; do
+        if grep -qw "${id}" /proc/asound/cards 2>/dev/null; then
+            CARD_ID="${id}"
+            break
+        fi
+    done
+fi
+ALSA_DEV="plughw:CARD=${CARD_ID}"
+
+RATE=48000        # matches the CS4270 12.288 MHz / 256 crystal
+PERIOD=64         # frames per period  (~1.33 ms @ 48 kHz)
+NPERIODS=3        # periods of buffering
+RTPRIO=70         # SCHED_FIFO priority for the JACK RT thread
+
+# Exported so JACK clients (started as root) find the same server.
+export JACK_NO_AUDIO_RESERVATION=1
+
+case "$1" in
+    start)
+        if [ -z "${CARD_ID}" ] || ! grep -qw "${CARD_ID}" /proc/asound/cards 2>/dev/null; then
+            echo "jackd: no known sound card present (looked for LooperlativeLP1," \
+                 "pisound), not starting"
+            exit 0
+        fi
+        echo "Starting jackd on ${ALSA_DEV} (${RATE} Hz, ${PERIOD}x${NPERIODS})..."
+        # The redirect has to happen INSIDE the child. busybox
+        # start-stop-daemon -b detaches the daemon from the inherited stdio, so
+        # redirecting the start-stop-daemon invocation itself captures nothing
+        # and the log stays 0 bytes - which is exactly how a failing service
+        # ends up silent. Run it under a shell that redirects, then execs.
+        start-stop-daemon -S -b -m -p "${PIDFILE}" \
+            -x /bin/sh -- -c "exec /usr/bin/jackd \
+                -R -P ${RTPRIO} \
+                -d alsa -d ${ALSA_DEV} -r ${RATE} -p ${PERIOD} -n ${NPERIODS} -s \
+                >> ${LOGFILE} 2>&1"
+
+        i=0
+        while [ $i -lt 20 ] && [ ! -s "${PIDFILE}" ]; do
+            sleep 0.1; i=$((i + 1))
+        done
+        echo "jackd started (PID: $(cat ${PIDFILE} 2>/dev/null))"
+        ;;
+    stop)
+        echo "Stopping jackd..."
+        start-stop-daemon -K -p "${PIDFILE}" 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+    restart)
+        "$0" stop; sleep 1; "$0" start ;;
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat ${PIDFILE})" 2>/dev/null; then
+            echo "jackd running (PID $(cat ${PIDFILE}))"
+        else
+            echo "jackd not running"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

@@ -1,0 +1,15 @@
+config BR2_PACKAGE_RPI_EEPROM
+	bool "rpi-eeprom"
+	depends on BR2_arm || BR2_aarch64
+	depends on BR2_PACKAGE_RPI_USERLAND
+	select BR2_PACKAGE_PYTHON3
+	help
+	  Tools for reading and writing the Raspberry Pi 4 bootloader EEPROM.
+	  Includes rpi-eeprom-config (read/edit boot configuration such as
+	  BOOT_ORDER) and rpi-eeprom-update (apply the modified image).
+
+	  https://github.com/raspberrypi/rpi-eeprom
+
+comment "rpi-eeprom needs rpi-userland"
+	depends on BR2_arm || BR2_aarch64
+	depends on !BR2_PACKAGE_RPI_USERLAND

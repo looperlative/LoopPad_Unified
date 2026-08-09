@@ -1,0 +1,40 @@
+# LV2 plugins built by plugins/build-plugins.sh and installed on /data.
+#
+# One line per plugin:  <name>  <git url>  <pinned commit>
+#
+# The name is only a label for the checkout directory and the command line - the
+# bundle directory and the shared-object name are read out of the checkout, so a
+# rename upstream is caught by the build rather than silently mis-staged.
+#
+# Pins are exact commits, not branches. Re-pin to upstream HEAD with:
+#
+#     plugins/build-plugins.sh --update            # all
+#     plugins/build-plugins.sh --update dm-Reverb  # one
+#
+# Every plugin here is one of Dave Mollen's Rust LV2 plugins. They all ship a
+# real MOD pedal UI (modgui.ttl plus a modgui/ asset directory) in-tree, which
+# is why they are worth building at all - see plugins/README.md.
+
+# name                 git url                                             pinned commit
+dm-GrainDelay          https://github.com/davemollen/dm-GrainDelay.git      b1d1664316b034b5e88b7da245ec086d12927afb
+dm-TimeWarp            https://github.com/davemollen/dm-TimeWarp.git        c2eb1ecbf9f998624fc87589235d54003e36ce7c
+dm-SpaceEcho           https://github.com/davemollen/dm-SpaceEcho.git       3481dcb5b3802141232f7fc1b0dba278608c18c7
+
+dm-Reverb              https://github.com/davemollen/dm-Reverb.git          df078f854c2bc6af5c7db8ef8511cc39ae5a1a84
+dm-Whammy              https://github.com/davemollen/dm-Whammy.git          c66bd0698fc8e0ceea342cc1ac897c4b799a4c81
+dm-Vibrato             https://github.com/davemollen/dm-Vibrato.git         d5bbb8e67f5506b5b529fbd4db2ab56540ddd299
+dm-Stutter             https://github.com/davemollen/dm-Stutter.git         f965d9881e2d158472c5753061f66a1d96c10457
+dm-Repeat              https://github.com/davemollen/dm-Repeat.git          d783e32fe08c603d1fcb9e4a771167c144596876
+dm-Reverse             https://github.com/davemollen/dm-Reverse.git         67b68d0c084da0f116bff6c230896af39c408faf
+dm-Octaver             https://github.com/davemollen/dm-Octaver.git         b15b392acb603a06b4360f63631fbe54a5f59a94
+dm-LFO                 https://github.com/davemollen/dm-LFO.git             6bd0044ee0960fd5a29a1d55137b0cd74f483522
+dm-EnvelopeFollower    https://github.com/davemollen/dm-EnvelopeFollower.git 508d1f5c9ad6062445c99396c686fc90d1b43ce6
+dm-Seq                 https://github.com/davemollen/dm-Seq.git             96af59d375395a64726ebbecf062491b1d20904b
+
+dm-TubeScreamer        https://github.com/davemollen/dm-TubeScreamer.git    3d938d4391de8ef171b65ba30045a982b1b098b3
+dm-SD1                 https://github.com/davemollen/dm-SD1.git             730be455fb1dc5ce761f2196d22df8280e6d0faa
+dm-Rat                 https://github.com/davemollen/dm-Rat.git             fa23188be7725f088621031dcbd9682f142c2837
+dm-DS1                 https://github.com/davemollen/dm-DS1.git             6b778b75e9d7a4b9efbd3700d4614e34378fddef
+dm-BigMuff             https://github.com/davemollen/dm-BigMuff.git         9b3cef482261ef0d4f873eeda66e7fa8935ecbd0
+dm-Fuzz                https://github.com/davemollen/dm-Fuzz.git            0c91e77c60ca16f86f81128da290767b17df3e71
+dm-Shredmaster         https://github.com/davemollen/dm-Shredmaster.git     46a2a0b3091535f7fc2031b7aaecd4e4811a2f45

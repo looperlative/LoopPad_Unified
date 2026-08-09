@@ -1,0 +1,62 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Fri, 7 Aug 2026 15:00:00 -0700
+Subject: [PATCH] netutil: handle ssl.match_hostname removal in Python 3.12
+
+ssl.match_hostname and ssl.CertificateError were deprecated in Python 3.7 and
+removed in 3.12, which Buildroot builds. tornado 4.3 falls back to the
+`backports.ssl_match_hostname` PyPI module in that case, so importing anything
+that reaches tornado.netutil dies with:
+
+    File "tornado/netutil.py", line 58, in <module>
+      import backports.ssl_match_hostname
+    ModuleNotFoundError: No module named 'backports'
+
+That backport is a Python-2-era package we would rather not add to the image
+just to satisfy a dead code path.
+
+Hostname verification is not lost. tornado builds its client and server SSL
+defaults with ssl.create_default_context() a few lines below this hunk, and
+that sets check_hostname=True, so the SSLContext verifies the hostname during
+the handshake. The single caller of ssl_match_hostname is
+IOStream._verify_cert (iostream.py:1330), which re-checks the peer cert
+*after* the handshake has already succeeded. Making that redundant re-check a
+no-op is therefore safe for tornado's own defaults, and much less code than
+vendoring CPython's old match_hostname plus _dnsname_match and
+_ipaddress_match.
+
+Residual risk worth stating: an application passing custom ssl_options with
+check_hostname disabled would lose hostname checking entirely. mod-ui, the
+only consumer here, serves its UI over plain HTTP on the local network and
+uses TLS only for optional MOD cloud APIs, which use the defaults.
+
+Verified on the build host (Python 3.12.3, same major.minor as the target):
+with this and the collections.abc patch applied, tornado.web, tornado.gen,
+tornado.ioloop, tornado.httpserver, tornado.websocket and tornado.httpclient
+all import, and web.asynchronous / gen.engine / gen.Task are all present.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ tornado/netutil.py | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/tornado/netutil.py
++++ b/tornado/netutil.py
+@@ -54,6 +54,18 @@
+     SSLCertificateError = ssl.CertificateError
+ elif ssl is None:
+     ssl_match_hostname = SSLCertificateError = None
++elif hasattr(ssl, 'SSLCertVerificationError'):
++    # Python 3.7+ deprecated ssl.match_hostname and 3.12 removed it. The
++    # SSLContext performs hostname verification itself during the handshake
++    # when check_hostname is set, which is the default for
++    # ssl.create_default_context() - the very thing used just below to build
++    # _client_ssl_defaults. The only caller of ssl_match_hostname is
++    # IOStream._verify_cert in iostream.py, re-checking after the handshake,
++    # so make that a no-op rather than vendoring CPython's old implementation.
++    SSLCertificateError = ssl.SSLCertVerificationError
++
++    def ssl_match_hostname(cert, hostname):
++        return None
+ else:
+     import backports.ssl_match_hostname
+     ssl_match_hostname = backports.ssl_match_hostname.match_hostname

@@ -1,0 +1,54 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Sat, 8 Aug 2026 16:20:00 -0700
+Subject: [PATCH] Makefile: make the link-time strip overridable
+
+The release branch of the Makefile ends with `LDFLAGS += -s`, so every
+non-DEBUG build links a binary with no symbol table at all. That is not just
+the installed copy - the binary left in the build directory is stripped too,
+so there is nothing anywhere to resolve an address against.
+
+That makes a crash unreadable. mod-host is a realtime JACK client that can
+SIGSEGV from a race between the command thread and the process callback; when
+it does, all a core gives you is `pc` and `lr` as raw addresses, and the only
+way to get from there to a source line is to disassemble the binary and match
+instruction patterns by hand.
+
+DEBUG=1 is not the answer. It switches the build to `-O0 -g -DDEBUG`, which
+changes code generation wholesale and adds logging to the realtime path. For a
+timing-sensitive race that is very likely to make the bug disappear rather than
+easier to catch - and even if it reproduced, the addresses would no longer
+correspond to the -O3 binary that actually shipped.
+
+What is wanted is the ordinary -O3 build plus DWARF: identical code generation,
+symbols available for offline analysis. `-g` can already be added through
+CFLAGS from the environment, but the `-s` cannot be removed the same way -
+LDFLAGS is appended to, so the strip always wins.
+
+Put it in a variable with `?=`, matching the FFTW_THREADS_LIBS change. Default
+behaviour is unchanged for everyone; a distribution that does its own stripping
+(as Buildroot does at target-finalize) can pass STRIP_LDFLAG= and keep the
+unstripped binary in the build tree as separate debug info.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ Makefile | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/Makefile
++++ b/Makefile
+@@ -21,13 +21,14 @@
+ CFLAGS += -Wno-deprecated-declarations
+ CFLAGS += -Werror=implicit-function-declaration -Werror=return-type
+ 
++STRIP_LDFLAG ?= -s
+ # debug mode compiler and linker flags
+ ifeq ($(DEBUG), 1)
+    CFLAGS += -O0 -g -Wall -Wextra -c -DDEBUG
+    LDFLAGS +=
+ else
+    CFLAGS += -fvisibility=hidden
+-   LDFLAGS += -s
++   LDFLAGS += $(STRIP_LDFLAG)
+ endif
+ 
+ ifeq ($(TESTBUILD), 1)

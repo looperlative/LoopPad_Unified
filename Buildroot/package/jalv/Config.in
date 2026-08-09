@@ -1,0 +1,23 @@
+config BR2_PACKAGE_JALV
+	bool "jalv"
+	depends on BR2_PACKAGE_JACK1
+	select BR2_PACKAGE_LILV
+	select BR2_PACKAGE_LV2
+	help
+	  Minimal LV2 host. Runs a single LV2 plugin as a JACK client:
+
+	    jalv http://lv2plug.in/plugins/eg-amp
+
+	  Chain plugins by running one jalv per plugin and wiring them
+	  together with jack_connect. For a serial chain processed in a
+	  single JACK callback, use the in-process effects-chain host
+	  instead; jalv is for evaluating plugins and as a reference to
+	  check that host against.
+
+	  Built headless (no Gtk/Qt/suil), so plugin UIs are not
+	  available - only the console interface.
+
+	  https://drobilla.net/software/jalv.html
+
+comment "jalv needs jack1"
+	depends on !BR2_PACKAGE_JACK1

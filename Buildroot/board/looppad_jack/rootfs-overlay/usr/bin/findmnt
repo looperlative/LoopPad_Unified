@@ -1,0 +1,11 @@
+#!/bin/sh
+# Minimal findmnt stub for rpi-eeprom-update compatibility.
+# Handles only: findmnt --fstab <mountpoint>
+# Exits 0 if the mountpoint is listed in /etc/fstab, 1 otherwise.
+case "$1" in
+    --fstab)
+        awk -v mp="$2" '$1 !~ /^#/ && $2 == mp {found=1} END {exit !found}' /etc/fstab ;;
+    *)
+        echo "findmnt: unsupported usage: $*" >&2
+        exit 1 ;;
+esac

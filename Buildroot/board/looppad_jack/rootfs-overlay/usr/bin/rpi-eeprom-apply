@@ -1,0 +1,13 @@
+#!/bin/sh
+# Apply an rpi-eeprom config file, handling the read-only /boot partition.
+set -e
+
+if [ -z "$1" ]; then
+    echo "Usage: rpi-eeprom-apply <config.txt>"
+    exit 1
+fi
+
+mount -o remount,rw /boot
+rpi-eeprom-config --apply "$1"
+mount -o remount,ro /boot
+echo "EEPROM update staged to /boot. Reboot to apply."

@@ -1,0 +1,49 @@
+From: LoopPad_Jack
+Subject: [PATCH] webserver: expose the LoopPad control-surface flags
+
+Lets the settings page read and write /data/config/pad_enabled and
+/data/config/launchpad_enabled, which select the control surfaces padd
+offers as this device's HMI.
+
+filewrite already joins "/data/" with the requested path and creates the
+directory, and the whitelist already carries one path with a separator
+("bluetooth/name"), so this is only two more entries.
+
+Absent file means enabled, matching padd's read_flag().
+
+Upstream-Status: Inappropriate [device-specific]
+
+---
+--- a/mod/webserver.py
++++ b/mod/webserver.py
+@@ -426,6 +426,14 @@
+         # Workarounds
+         self.make_pref("autorestart_hmi", self.OPTION_FILE_EXISTS, "/data/autorestart-hmi")
+ 
++        # LoopPad control surfaces. Absent file means enabled, which is what
++        # padd's read_flag() assumes too - a device that has never been
++        # configured comes up with both surfaces on.
++        self.make_pref("looppad_pad_enabled", self.OPTION_FILE_CONTENTS,
++                       "/data/config/pad_enabled", int, 1)
++        self.make_pref("looppad_launchpad_enabled", self.OPTION_FILE_CONTENTS,
++                       "/data/config/launchpad_enabled", int, 1)
++
+     def make_pref(self, label, otype, data, valtype=None, valdef=None):
+         self.prefs.append({
+             "label": label,
+@@ -548,8 +556,14 @@
+             path    = self.get_argument('path')
+             content = self.get_argument('content').strip()
+ 
++            # config/* is LoopPad's own settings directory. padd watches it with
++            # inotify and restarts the HMI stack when either flag changes, which
++            # is the only way a new actuator list reaches mod-ui: the descriptor
++            # is read once, in Addressings.__init__, and never again.
+             if path not in ("bluetooth/name",
+-                            "jack-buffer-size"):
++                            "jack-buffer-size",
++                            "config/pad_enabled",
++                            "config/launchpad_enabled"):
+                 self.write(False)
+                 return
+ 

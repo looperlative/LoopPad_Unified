@@ -1,0 +1,17 @@
+config BR2_PACKAGE_PYTHON_AGGDRAW
+	bool "python-aggdraw"
+	depends on BR2_PACKAGE_PYTHON3
+	depends on BR2_INSTALL_LIBSTDCPP
+	select BR2_PACKAGE_FREETYPE
+	help
+	  Python bindings for the Anti-Grain Geometry drawing library.
+
+	  Required by mod-ui to render pedalboard thumbnails and
+	  screenshots. Bundles the AGG sources it needs; links freetype
+	  for text rendering.
+
+	  https://github.com/pytroll/aggdraw
+
+comment "python-aggdraw needs a toolchain w/ C++"
+	depends on BR2_PACKAGE_PYTHON3
+	depends on !BR2_INSTALL_LIBSTDCPP

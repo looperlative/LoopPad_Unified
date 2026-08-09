@@ -1,0 +1,30 @@
+config BR2_PACKAGE_MOD_UI
+	bool "mod-ui"
+	depends on BR2_PACKAGE_PYTHON3
+	depends on BR2_PACKAGE_JACK1
+	depends on BR2_INSTALL_LIBSTDCPP
+	select BR2_PACKAGE_MOD_HOST
+	select BR2_PACKAGE_LILV
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_PYTHON_TORNADO4
+	select BR2_PACKAGE_PYTHON_PYSERIAL
+	select BR2_PACKAGE_PYTHON_AGGDRAW
+	select BR2_PACKAGE_PYTHON_PILLOW
+	select BR2_PACKAGE_PYTHON_PYCRYPTODOMEX
+	help
+	  MOD Audio's web interface. Draws pedalboards, renders per-plugin
+	  UIs from the modgui data in a plugin's TTL, and drives mod-host
+	  over TCP.
+
+	  Requires tornado 4.3 (python-tornado4), not Buildroot's
+	  python-tornado 6.x - mod-ui uses web.asynchronous, gen.engine
+	  and gen.Task, all removed in tornado 6.0.
+
+	  All writable paths must be redirected off the read-only rootfs
+	  via MOD_DATA_DIR / MOD_USER_PLUGINS_DIR / etc; see
+	  /etc/init.d/S66modui.
+
+	  https://github.com/mod-audio/mod-ui
+
+comment "mod-ui needs python3, jack1 and a toolchain w/ C++"
+	depends on !BR2_PACKAGE_PYTHON3 || !BR2_PACKAGE_JACK1 || !BR2_INSTALL_LIBSTDCPP

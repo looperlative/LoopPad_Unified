@@ -1,0 +1,51 @@
+# Build tree: created by Buildroot/setup.sh (kernel clone, Buildroot release,
+# ~14 GB of build output). Never committed - setup.sh reproduces it.
+Buildroot/build/
+
+# Generated from board/looppad_jack/kernel.fragment.in by setup.sh, because
+# CONFIG_EXTRA_FIRMWARE_DIR must be an absolute path for this checkout.
+Buildroot/board/looppad_jack/kernel.fragment
+
+# Cross-compiled bench tools (built on demand by tools/*/build.sh, run from
+# /tmp on the device, not part of the image).
+tools/jackthru/jackthru
+tools/lv2chain/lv2chain
+
+# Buildroot builds looppad-pad out of a copy in build/output; these appear only
+# when padd is built in place for a bench run (see Buildroot/README.md).
+Buildroot/package/looppad-pad/src/*.o
+Buildroot/package/looppad-pad/src/padd
+
+# /data backups produced by backup-data.sh
+*.tar.gz
+
+# Editor / OS noise
+*.swp
+*~
+.DS_Store
+
+# Plugin sources and staging fetched by tools/modplugins/build-plugins.sh
+tools/modplugins/build/
+
+# Rust toolchain, plugin checkouts and staging fetched by plugins/build-plugins.sh
+plugins/build/
+
+# Crash evidence and unstripped binaries (see debug/README.md). Large, and not
+# reproducible from the tree - keep, but never commit.
+debug/
+
+# YOUR SSH PUBLIC KEY, baked into the image at build time by the rootfs overlay
+# and installed by /etc/init.d/S00mount. Deliberately NOT tracked: a published
+# image must not carry anyone else's key, and a published repo must not carry
+# yours. Drop your own .pub here to have your builds authorise it - see
+# authorized_keys.root.example next to it. Devices can also take a key from
+# /boot/authorized_keys on the FAT partition, which needs no rebuild.
+Buildroot/board/looppad_jack/rootfs-overlay/etc/ssh/authorized_keys.root
+
+# Keep spare copies of your key OUT of rootfs-overlay/ - everything under it is
+# copied into the image, so a file renamed "out of the way" in there ships
+# anyway, under its new name. This is the place for them.
+Buildroot/board/looppad_jack/authorized_keys.root.private
+
+# Compressed release images built by make-release.sh
+release/

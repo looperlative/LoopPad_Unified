@@ -1,0 +1,132 @@
+#!/bin/sh
+# Bring up the ALSA sound card, whichever board this is.
+#
+# Two boards, one image (see S06boardvariant):
+#
+#   lp1      CS4270 codec on I2S, card id "LooperlativeLP1". cs4270 and
+#            bcm2835-i2s are built into the kernel; the device-tree overlay
+#            enabled &i2s and created the codec and "sound" nodes, and loading
+#            the out-of-tree machine driver completes card registration.
+#   pisound  Blokas Pisound HAT, card id "pisound". Built into the kernel and
+#            already registered before init runs; nothing to load.
+#
+# THE CARD IS FOUND BY ID, NOT BY INDEX. A USB Launchpad plugged in at boot
+# registers before this driver and takes card 0, which used to leave this
+# script setting mixer controls on a device with no mixer, and jackd (S60jackd)
+# opening a grid of buttons as its audio interface. cmdline.txt also pins
+# snd_usb_audio to index 1 so the real card keeps card 0 in practice - this
+# lookup is what makes the boot survive it if that ever fails.
+#
+# The id order below is the LP1 first, everywhere, for the same reason as in
+# S06boardvariant: it is the board that ships today and the safe default.
+
+CARD_IDS="LooperlativeLP1 pisound"
+
+# Echo the card index for the given /proc/asound/card*/id, or nothing.
+card_index() {
+    for d in /proc/asound/card[0-9]*; do
+        [ -r "${d}/id" ] || continue
+        if [ "$(cat "${d}/id")" = "$1" ]; then
+            echo "${d#/proc/asound/card}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# Sets CARD and CARD_ID for the first known card that has registered.
+find_card() {
+    for id in ${CARD_IDS}; do
+        if CARD="$(card_index "${id}")"; then
+            CARD_ID="${id}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+case "$1" in
+    start)
+        echo "Loading sound card..."
+        case "$(cat /run/looppad-dt 2>/dev/null)" in
+            pisound)
+                # Both of these are no-ops with CONFIG_SND_PISOUND=y and
+                # CONFIG_SPI_BCM2835=y (see kernel.fragment.in) - the card is up
+                # before init runs. Kept, in order, for an =m build: there is no
+                # module autoloading in this image, and pisnd_spi_init() returns
+                # -EPROBE_DEFER if the SPI controller has not registered its
+                # slave yet, so spi-bcm2835 must come first.
+                #
+                # NOT snd-soc-pcm5102a: the pisound dai_link uses COMP_DUMMY()
+                # for the codec and the pcm5102a-codec node stays unbound.
+                modprobe spi-bcm2835     2>/dev/null || true
+                modprobe snd-soc-pisound 2>/dev/null || true
+                ;;
+            *)
+                modprobe snd-soc-looppad 2>/dev/null || \
+                    insmod "/lib/modules/$(uname -r)/updates/snd-soc-looppad.ko" \
+                        2>/dev/null || true
+                ;;
+        esac
+
+        # Wait briefly for a card to appear
+        i=0
+        while [ $i -lt 20 ] && ! find_card >/dev/null; do
+            sleep 0.1; i=$((i + 1))
+        done
+
+        if find_card; then
+            case "${CARD_ID}" in
+                LooperlativeLP1)
+                    STATE="/data/alsa/asound.state.${CARD_ID}"
+                    # One-time migration from the single-card layout, so a
+                    # device that already has saved levels keeps them. The state
+                    # file is per card id because a file written on one board
+                    # names controls the other board does not have.
+                    if [ ! -f "${STATE}" ] && [ -f /data/alsa/asound.state ]; then
+                        mv /data/alsa/asound.state "${STATE}" 2>/dev/null || true
+                    fi
+                    if [ -f "${STATE}" ]; then
+                        alsactl -f "${STATE}" restore "${CARD}" 2>/dev/null || true
+                    else
+                        # Sane defaults: full volume, unmuted, capture enabled.
+                        amixer -q -c "${CARD}" sset 'Master Playback Volume' 100% 2>/dev/null || true
+                        amixer -q -c "${CARD}" sset 'Master Playback Switch' unmute 2>/dev/null || true
+                        amixer -q -c "${CARD}" sset 'Master Capture Switch' cap    2>/dev/null || true
+                    fi
+                    ;;
+                pisound)
+                    # NOTHING TO DO, and that is not laziness. This card's only
+                    # two controls, 'PCM Playback Volume' and 'PCM Playback
+                    # Switch', are declared SNDRV_CTL_ELEM_ACCESS_READ with no
+                    # .put and a .get that hardcodes 100 and 1. amixer sset
+                    # returns EPERM on both and alsactl restore would log a
+                    # write failure for each on every boot. There is nothing to
+                    # persist either: output level on this board is the physical
+                    # knob, so no state file is ever created for it.
+                    ;;
+            esac
+            echo "Sound card ready: ${CARD_ID} (card ${CARD})"
+            printf '%s\n' "${CARD_ID}" > /run/looppad-card
+        else
+            echo "WARNING: no sound card appeared (looked for: ${CARD_IDS})"
+            echo "         check /boot/looppad-board.txt, /run/looppad-dt and dmesg"
+        fi
+        ;;
+    stop)
+        if find_card; then
+            case "${CARD_ID}" in
+                LooperlativeLP1)
+                    mkdir -p /data/alsa
+                    alsactl -f "/data/alsa/asound.state.${CARD_ID}" store "${CARD}" \
+                        2>/dev/null || true
+                    ;;
+                # pisound: read-only controls, nothing to store.
+            esac
+        fi
+        ;;
+    restart)
+        "$0" stop; "$0" start ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"; exit 1 ;;
+esac

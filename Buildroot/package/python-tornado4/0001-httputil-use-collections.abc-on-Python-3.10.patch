@@ -1,0 +1,54 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Fri, 7 Aug 2026 12:00:00 -0700
+Subject: [PATCH] httputil: use collections.abc for Python 3.10+
+
+The ABCs (MutableMapping and friends) were accessible directly on the
+`collections` module until Python 3.9, where that alias was deprecated, and
+removed in 3.10. Buildroot builds Python 3.12, so tornado 4.3 fails at import:
+
+    class HTTPHeaders(collections.MutableMapping):
+    AttributeError: module 'collections' has no attribute 'MutableMapping'
+
+This is the fix upstream documents in mod-ui's requirements.txt as a sed
+command:
+
+    sed -i -e 's/collections.MutableMapping/collections.abc.MutableMapping/' \
+        modui-env/lib/python3.10/site-packages/tornado/httputil.py
+
+`import collections` does NOT make the `collections.abc` submodule accessible
+on 3.10+ (collections/__init__.py no longer imports it), so the submodule has
+to be imported explicitly as well - the sed alone is not sufficient on a clean
+interpreter.
+
+This is the only occurrence of the pattern in the whole tornado 4.3 tree:
+
+    $ grep -rE 'collections\.(Mapping|MutableMapping|Sequence|Callable|...)' tornado/
+    tornado/httputil.py:101:class HTTPHeaders(collections.MutableMapping):
+
+tornado 4.3 is pinned deliberately - mod-ui uses web.asynchronous, gen.engine
+and gen.Task, all removed in tornado 6.0. See package/python-tornado4/Config.in.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ tornado/httputil.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+--- a/tornado/httputil.py
++++ b/tornado/httputil.py
+@@ -24,6 +24,7 @@
+ 
+ import calendar
+ import collections
++import collections.abc
+ import copy
+ import datetime
+ import email.utils
+@@ -98,7 +99,7 @@
+ _normalized_headers = _NormalizedHeaderCache(1000)
+ 
+ 
+-class HTTPHeaders(collections.MutableMapping):
++class HTTPHeaders(collections.abc.MutableMapping):
+     """A dictionary that maintains ``Http-Header-Case`` for all keys.
+ 
+     Supports multiple values per key via a pair of new methods,

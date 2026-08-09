@@ -1,0 +1,25 @@
+config BR2_PACKAGE_PYTHON_TORNADO4
+	bool "python-tornado4"
+	depends on BR2_PACKAGE_PYTHON3
+	depends on !BR2_PACKAGE_PYTHON_TORNADO
+	help
+	  Tornado 4.3 - the version mod-ui requires.
+
+	  This is NOT a general-purpose tornado package. It exists because
+	  mod-ui uses web.asynchronous, gen.engine and gen.Task, all of
+	  which were removed in tornado 6.0 (Buildroot's python-tornado
+	  ships 6.4.2). Porting mod-ui would mean converting ~20
+	  callback-style functions in its core to Futures, and upstream
+	  mod-ui - which is actively maintained - has deliberately stayed
+	  on 4.3.
+
+	  Patched for Python 3.10+ (collections.abc), which Buildroot's
+	  Python 3.11 requires.
+
+	  Do not enable this unless you are building mod-ui. It is
+	  mutually exclusive with python-tornado.
+
+	  http://www.tornadoweb.org/
+
+comment "python-tornado4 conflicts with python-tornado"
+	depends on BR2_PACKAGE_PYTHON_TORNADO

@@ -1,0 +1,86 @@
+From: LoopPad_Jack
+Subject: [PATCH] settings: add the LoopPad control-surface toggles
+
+Two checkboxes in Advanced for the built-in 4x4 pad and the USB Launchpad.
+
+Written as explicit "1"/"0" rather than created/deleted, because filewrite
+removes the file when the content is empty and an absent file means enabled
+- there would be no way to spell "off".
+
+The warning about restarting is not decoration: mod-ui reads the actuator
+list once, in Addressings.__init__, so padd has to restart both processes
+for a change to take effect.
+
+Upstream-Status: Inappropriate [device-specific]
+
+---
+--- a/html/settings.html
++++ b/html/settings.html
+@@ -192,6 +192,8 @@
+             $("#prefs-service-mod-sdk").prop("checked", resp.service_mod_sdk)
+             $("#prefs-service-netmanager").prop("checked", resp.service_netmanager)
+             $("#prefs-workarounds-autorestart-hmi").prop("checked", resp.autorestart_hmi)
++            $("#prefs-looppad-pad").prop("checked", resp.looppad_pad_enabled != 0)
++            $("#prefs-looppad-launchpad").prop("checked", resp.looppad_launchpad_enabled != 0)
+         },
+         cache: false,
+         global: false,
+@@ -692,6 +694,25 @@
+     })
+ 
+     // ----------------------------------------------------------------------------------------------------------------
++    // --- Control Surfaces
++    //
++    // Written as an explicit "1"/"0" rather than created/deleted: filewrite
++    // deletes the file when the content is empty, and an absent file means
++    // enabled. So there is no way to spell "off" by removing it.
++    //
++    // padd picks the change up through inotify on /data/config and restarts
++    // itself and mod-ui, because the actuator list only reaches mod-ui at
++    // startup. Expect this page to drop its connection a second later.
++
++    $("#prefs-looppad-pad").click(function () {
++        write_file_contents("config/pad_enabled", $(this).prop("checked") ? "1" : "0")
++    })
++
++    $("#prefs-looppad-launchpad").click(function () {
++        write_file_contents("config/launchpad_enabled", $(this).prop("checked") ? "1" : "0")
++    })
++
++    // ----------------------------------------------------------------------------------------------------------------
+     // --- User Interface
+ 
+     $("#prefs-ui-developer-mode").click(function () {
+@@ -1017,6 +1038,32 @@
+         <!-- SETTINGS PAGE (ADVANCED) -->
+         <div class="settings-page mod-hidden" id="settings-page-advanced">
+             <div class="settings-page-content">
++                <h1>Control Surfaces</h1>
++                <form class="form">
++                    <p>
++                        Which control surfaces can have effects addressed to them.<br/>
++                        A surface that is enabled but not attached is harmless: its buttons
++                        simply stay in the addressing list until you plug it in.
++                    </p>
++                    <label>
++                        <input type="checkbox" autocomplete="off" id="prefs-looppad-pad">
++                            Built-in 4x4 pad
++                        </input>
++                    </label>
++                    <label>
++                        <input type="checkbox" autocomplete="off" id="prefs-looppad-launchpad">
++                            Novation Launchpad Mini (USB, 8x8)
++                        </input>
++                    </label>
++                    <p>
++                        <b>Changing either of these restarts the audio user interface.</b>
++                        The page will reconnect on its own after a few seconds and the current
++                        pedalboard is reloaded. Nothing is lost: buttons keep their numbers
++                        whether a surface is on or off, so addressings made to a surface you
++                        switch off are still there when you switch it back on.
++                    </p>
++                </form>
++
+                 <h1>Audio Server</h1>
+                 <form class="form">
+                     <!--

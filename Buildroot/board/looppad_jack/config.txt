@@ -1,0 +1,49 @@
+# Raspberry Pi 4 boot configuration for LoopPad_Jack (64-bit)
+
+[pi4]
+# 64-bit ARM kernel (Buildroot builds arm64 Image; post-image renames to kernel8.img)
+arm_64bit=1
+kernel=kernel8.img
+
+# GPU memory: 64 MB minimum to use start4.elf (not cut-down start4cd.elf).
+gpu_mem=64
+
+# I2C: 400 kHz for the CS4270 codec (address 0x48). Stays on for BOTH boards -
+# /etc/init.d/S06boardvariant probes this bus to work out which one it is on.
+dtparam=i2c_arm=on
+dtparam=i2c_arm_baudrate=400000
+
+# Disable onboard analog/HDMI audio; our card is on I2S
+dtparam=audio=off
+
+# No vc4-kms-v3d overlay: use the legacy framebuffer path.
+hdmi_blanking=0
+
+# Force turbo / performance mode from boot for RT audio
+force_turbo=0
+arm_freq_min=1500
+
+# Optionally: disable activity LED to reduce interrupt load
+# dtparam=act_led_trigger=none
+# dtparam=act_led_activelow=off
+
+# --- Audio overlay: chosen at runtime, one line, in a separate file ----------
+#
+# One image boots two boards: the LP1 (CS4270 on I2S) and a Pi 4 with a Blokas
+# Pisound HAT. Their overlays cannot coexist - both machine drivers claim the
+# single bcm2708-i2s.0 CPU DAI, with opposite clock roles - so the single
+# dtoverlay= line lives in looppad-board.txt, which /etc/init.d/S06boardvariant
+# rewrites when it detects the other board, then reboots once.
+#
+# THIS MUST STAY LAST IN THE FILE. `include` is textual, so the dtoverlay= lands
+# here, and the firmware applies a dtparam= to the most recently named overlay -
+# anything after this line would be handed to the sound card overlay instead of
+# to the base DTB.
+#
+# A missing looppad-board.txt is ignored by the firmware: no audio overlay
+# loads, S06boardvariant notices, writes the file and reboots. That is the
+# self-healing path for a device upgraded from a pre-variant image.
+#
+# config.txt is overwritten from the build on every upgrade; looppad-board.txt
+# is device state and is deliberately not.
+include looppad-board.txt

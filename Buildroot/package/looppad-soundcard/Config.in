@@ -1,0 +1,15 @@
+config BR2_PACKAGE_LOOPPAD_SOUNDCARD
+	bool "looppad-soundcard"
+	depends on BR2_LINUX_KERNEL
+	help
+	  Out-of-tree ASoC machine driver (snd-soc-looppad) for the LoopPad_Jack
+	  platform. It binds the Cirrus Logic CS4270 codec (I2C 0x48, I2S clock
+	  master off a 12.288 MHz crystal) to the Raspberry Pi bcm2835-i2s CPU
+	  DAI (clock consumer), creating an ALSA sound card.
+
+	  Requires the looppad-cs4270 device-tree overlay (loaded via config.txt)
+	  which enables &i2s, instantiates the cs4270 codec node with its reset
+	  GPIO, and adds the "looperlative,looppad-card" sound node.
+
+comment "looppad-soundcard needs a Linux kernel to be built"
+	depends on !BR2_LINUX_KERNEL

@@ -1,0 +1,128 @@
+#!/bin/sh
+# First-boot initialization: set up /data directory structure.
+# Safe to run on every boot (idempotent).
+
+STAMP="/data/.initialized"
+
+[ "$1" != "start" ] && exit 0
+
+if ! mountpoint -q /data; then
+    echo "WARNING: /data not mounted, skipping first-boot init"
+    exit 0
+fi
+
+if [ ! -f "${STAMP}" ]; then
+    echo "First boot: initializing /data..."
+
+    mkdir -p /data/looper/recordings
+    mkdir -p /data/looper/flash
+    mkdir -p /data/config
+    mkdir -p /data/log
+
+    # Default hostname
+    if [ ! -f /data/config/hostname ]; then
+        echo "looppad" > /data/config/hostname
+    fi
+
+    # Default network mode: WiFi client
+    if [ ! -f /data/config/network_mode ]; then
+        echo "client" > /data/config/network_mode
+    fi
+
+    # Default hostapd config (edit SSID and passphrase)
+    if [ ! -f /data/config/hostapd.conf ]; then
+        cp /etc/hostapd/hostapd.conf /data/config/hostapd.conf
+    fi
+
+    # Default wpa_supplicant config (edit SSID and PSK)
+    if [ ! -f /data/config/wpa_supplicant.conf ]; then
+        cat > /data/config/wpa_supplicant.conf <<'EOF'
+ctrl_interface=/run/wpa_supplicant
+update_config=1
+country=US
+
+network={
+    ssid="your-wifi-ssid"
+    psk="your-wifi-password"
+    key_mgmt=WPA-PSK
+}
+EOF
+    fi
+
+    # Dropbear SSH host keys
+    # /etc/dropbear is a symlink to /data/dropbear (rootfs is read-only)
+    mkdir -p /data/dropbear
+    if [ ! -f /data/dropbear/dropbear_rsa_host_key ]; then
+        dropbearkey -t rsa   -f /data/dropbear/dropbear_rsa_host_key
+        dropbearkey -t ecdsa -f /data/dropbear/dropbear_ecdsa_host_key
+    fi
+    chmod 600 /data/dropbear/dropbear_*_host_key
+
+
+    # Writable dir for a future effects-chain app + persisted ALSA mixer state.
+    mkdir -p /data/bin
+    mkdir -p /data/alsa
+
+    # Persistent config dir for root's interactive tools (htop, etc.)
+    mkdir -p /data/root/.config
+
+    # Set ownership for looper user
+    chown -R 1000:1000 /data/looper /data/config /data/log
+
+    touch "${STAMP}"
+    echo "First boot initialization complete."
+fi
+
+# --- AP passphrase ----------------------------------------------------------
+#
+# OUTSIDE the stamp block on purpose. A device initialised by an older image
+# already has the stamp and would never reach this, so it would keep the fixed
+# passphrase that used to ship in the source. This runs on every boot and does
+# nothing unless the passphrase is missing or still the placeholder.
+#
+# Every device gets its own. The alternative - a fixed passphrase in a public
+# repo - means one published string opens the AP of every device anyone builds.
+AP_CONF="/data/config/hostapd.conf"
+AP_NOTE="/boot/looppad-ap-password.txt"
+
+if [ ! -f "${AP_CONF}" ] || grep -q '^wpa_passphrase=CHANGEME' "${AP_CONF}" 2>/dev/null; then
+    [ -f "${AP_CONF}" ] || cp /etc/hostapd/hostapd.conf "${AP_CONF}" 2>/dev/null
+
+    # busybox only: no openssl on this image. 16 chars from /dev/urandom is
+    # well inside hostapd's 8..63 limit and avoids the shell-quoting characters
+    # a passphrase in a config file would trip over.
+    AP_PASS=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16)
+
+    if [ -n "${AP_PASS}" ]; then
+        sed -i "s|^wpa_passphrase=.*|wpa_passphrase=${AP_PASS}|" "${AP_CONF}"
+        chmod 600 "${AP_CONF}" 2>/dev/null || true
+
+        # Three ways to find it, because a headless owner has no console.
+        echo "=========================================================="
+        echo " WiFi AP passphrase generated for this device:"
+        echo "     SSID:       LoopPad"
+        echo "     passphrase: ${AP_PASS}"
+        echo " Also in ${AP_CONF} and ${AP_NOTE}"
+        echo "=========================================================="
+        logger -t firstboot "generated AP passphrase: ${AP_PASS}" 2>/dev/null || true
+
+        # /boot is FAT and readable from any PC with the card in a reader - the
+        # only way in for someone with no monitor and no network yet.
+        if mount -o remount,rw /boot 2>/dev/null; then
+            {
+                echo "LoopPad WiFi access point"
+                echo "SSID:       LoopPad"
+                echo "passphrase: ${AP_PASS}"
+                echo
+                echo "Generated on first boot, unique to this device."
+                echo "Change it in /data/config/hostapd.conf on the device."
+            } > "${AP_NOTE}" 2>/dev/null || true
+            sync
+            mount -o remount,ro /boot 2>/dev/null || true
+        fi
+    else
+        echo "WARNING: could not generate an AP passphrase; AP mode will not start"
+    fi
+fi
+
+hostname -F /data/config/hostname

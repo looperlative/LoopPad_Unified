@@ -1,0 +1,12 @@
+config BR2_PACKAGE_MDA_LV2
+	bool "mda-lv2"
+	select BR2_PACKAGE_LV2
+	help
+	  The MDA plugin set ported to LV2: 36 effects and instruments
+	  including Delay, Overdrive, Dynamics, Ambience, Combo (amp
+	  simulator), Bandisto, Leslie, Thru-Zero Flanger and Detune.
+
+	  Small and self-contained - depends only on the LV2 headers.
+	  Bundles are installed to /usr/lib/lv2.
+
+	  https://drobilla.net/software/mda-lv2.html

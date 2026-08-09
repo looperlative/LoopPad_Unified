@@ -1,0 +1,10 @@
+config BR2_PACKAGE_PYTHON_PYSERIAL
+	bool "python-pyserial"
+	depends on BR2_PACKAGE_PYTHON3
+	help
+	  Python serial port access library.
+
+	  Required by mod-ui, which imports it for MOD HMI hardware
+	  communication over a serial port.
+
+	  https://github.com/pyserial/pyserial

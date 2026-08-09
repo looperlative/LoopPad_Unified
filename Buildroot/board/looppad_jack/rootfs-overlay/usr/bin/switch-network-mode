@@ -1,0 +1,99 @@
+#!/bin/sh
+# switch-network-mode [client|ap] [quiet]
+# Switches wlan0 between WiFi client and WiFi AP+DHCP server modes.
+# Ethernet (eth0) is unaffected.
+
+MODE="$1"
+QUIET="$2"
+
+AP_IP="192.168.4.1"
+AP_NETMASK="255.255.255.0"
+AP_DHCP_START="192.168.4.10"
+AP_DHCP_END="192.168.4.50"
+AP_HOSTAPD_CONF="/data/config/hostapd.conf"
+AP_WPA_CONF="/data/config/wpa_supplicant.conf"
+
+log() {
+    [ "${QUIET}" != "quiet" ] && echo "$*"
+}
+
+if [ -z "${MODE}" ]; then
+    echo "Usage: switch-network-mode [client|ap]"
+    exit 1
+fi
+
+# Persist the mode choice
+echo "${MODE}" > /data/config/network_mode
+
+case "${MODE}" in
+    ap)
+        log "Switching to Access Point mode..."
+
+        # Tear down client mode
+        killall wpa_supplicant 2>/dev/null || true
+        # Wait for wpa_supplicant to fully release the interface before hostapd starts
+        for i in $(seq 1 20); do
+            pgrep wpa_supplicant >/dev/null 2>&1 || break
+            sleep 0.1
+        done
+        rm -f /run/wpa_supplicant/wlan0
+        # Scoped to wlan0 only. A blanket `killall dhcpcd` here would also kill
+        # the eth0 client owned by S11ethernet, and nothing would restart it.
+        dhcpcd -x wlan0 >/dev/null 2>&1 || true
+
+        # Bring wlan0 down so hostapd gets a clean interface
+        ip link set wlan0 down
+        ip addr flush dev wlan0
+        ip addr add "${AP_IP}/${AP_NETMASK}" dev wlan0
+        ip link set wlan0 up
+
+        # Start hostapd (use /data/config version if available)
+        CONF="${AP_HOSTAPD_CONF}"
+        [ ! -f "${CONF}" ] && CONF="/etc/hostapd/hostapd.conf"
+
+        hostapd -B "${CONF}"
+
+        # Start dnsmasq for DHCP on wlan0
+        mkdir -p /var/lib/misc
+        dnsmasq \
+            --interface=wlan0 \
+            --bind-interfaces \
+            --dhcp-range="${AP_DHCP_START},${AP_DHCP_END},255.255.255.0,12h" \
+            --dhcp-option=3,"${AP_IP}" \
+            --dhcp-option=6,"${AP_IP}" \
+            --no-resolv \
+            --pid-file=/run/dnsmasq.pid
+
+        log "AP mode active: SSID=$(grep '^ssid=' "${CONF}" | cut -d= -f2) IP=${AP_IP}"
+        ;;
+
+    client)
+        log "Switching to WiFi client mode..."
+
+        # Tear down AP mode and any existing wpa_supplicant
+        killall hostapd 2>/dev/null || true
+        killall dnsmasq 2>/dev/null || true
+        killall wpa_supplicant 2>/dev/null || true
+        rm -f /run/wpa_supplicant/wlan0
+
+        ip addr flush dev wlan0
+        ip link set wlan0 up
+
+        # Start wpa_supplicant
+        CONF="${AP_WPA_CONF}"
+        [ ! -f "${CONF}" ] && CONF="/etc/wpa_supplicant.conf"
+
+        wpa_supplicant -B -D nl80211 -i wlan0 -c "${CONF}" \
+            -P /run/wpa_supplicant.pid
+
+        # Start DHCP client on wlan0
+        dhcpcd -b wlan0
+
+        log "Client mode active, connecting to configured network..."
+        ;;
+
+    *)
+        echo "Unknown mode: ${MODE}. Use 'client' or 'ap'."
+        exit 1
+        ;;
+esac

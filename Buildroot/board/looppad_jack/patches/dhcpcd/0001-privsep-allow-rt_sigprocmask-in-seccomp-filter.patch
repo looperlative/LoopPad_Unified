@@ -1,0 +1,53 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Thu, 6 Aug 2026 21:00:00 -0700
+Subject: [PATCH] privsep: allow rt_sigprocmask in the seccomp filter
+
+On aarch64 (glibc), dhcpcd's privilege-separated helper processes call
+rt_sigprocmask (syscall 135) after entering the seccomp sandbox, but that
+syscall is not in the allowlist. Only rt_sigreturn is permitted.
+
+The filter's failure action is SECCOMP_RET_KILL, so the proxy is killed with
+SIGSYS the moment it runs. dhcpcd then tears down and exits, leaving the
+interface with no DHCP client. The parent has already forked when this happens,
+so `dhcpcd -b eth0` still returns success and the failure is invisible to init
+scripts.
+
+On a kernel built without CONFIG_AUDIT there is no log of the kill at all --
+no dmesg line, no audit record -- so the client simply vanishes without a trace.
+
+Reproduced on Raspberry Pi 4 (BCM2711, aarch64), kernel 6.12 PREEMPT_RT,
+dhcpcd 10.1.0:
+
+    # dhcpcd -d -T eth0
+    dhcpcd-10.1.0 starting
+    spawned privileged proxy on PID 383
+    spawned network proxy on PID 384
+    DUID 00:01:00:01:xx:xx:xx:xx:xx:xx:xx:xx:xx:xx
+    eth0: spawned DHCP6 proxy fe80::xxxx:xxff:fexx:xxxx on PID 385
+    eth0: IAID xx:xx:xx:xx
+    ps_seccomp_violation: unexpected syscall 135 (arch=0xc00000b7)
+
+(syscall number and arch captured with SECCOMP_FILTER_DEBUG enabled;
+0xc00000b7 is AUDIT_ARCH_AARCH64, and 135 is __NR_rt_sigprocmask in the
+asm-generic syscall table used by aarch64.)
+
+Allowing rt_sigprocmask lets the sandboxed helpers manipulate their own signal
+mask, which they already need in order to use rt_sigreturn.
+
+Signed-off-by: LoopPad_Jack <bob@amstadt.com>
+---
+ src/privsep-linux.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+--- a/src/privsep-linux.c
++++ b/src/privsep-linux.c
+@@ -410,6 +410,9 @@
+ #ifdef __NR_recvmsg
+ 	SECCOMP_ALLOW(__NR_recvmsg),
+ #endif
++#ifdef __NR_rt_sigprocmask
++	SECCOMP_ALLOW(__NR_rt_sigprocmask),
++#endif
+ #ifdef __NR_rt_sigreturn
+ 	SECCOMP_ALLOW(__NR_rt_sigreturn),
+ #endif

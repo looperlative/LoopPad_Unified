@@ -1,0 +1,6 @@
+# Buildroot users table
+# Format: username uid group gid password home shell skel comment
+# password "!" = locked (no password login), home is on /data (mounted at runtime)
+looper 1000 looper 1000 ! /data/looper /bin/sh - LoopPad
+# No dhcpcd entry here: Buildroot's own package/dhcpcd/dhcpcd.mk already
+# defines DHCPCD_USERS, and a duplicate in this table collides.

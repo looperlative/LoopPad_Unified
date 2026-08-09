@@ -1,0 +1,107 @@
+#!/bin/sh
+# padd - this device's control surfaces, presented to mod-ui as its HMI.
+#
+# Two surfaces, one daemon: the built-in 4x4 button/LED pad on I2C, and a
+# Novation Launchpad Mini MK3 on USB MIDI (8x8). It has to be one daemon
+# because mod-ui takes a single MOD_HMI_SERIAL_PORT.
+#
+# Effects are assigned to buttons from the web UI's "address to hardware"
+# dialog; the LED behind each button is dark when nothing is assigned, green
+# when the effect is on and red when it is bypassed.
+#
+# Configuration, one value per file, absent meaning enabled:
+#
+#   /data/config/pad_enabled         0/1 - the built-in 4x4 pad
+#   /data/config/launchpad_enabled   0/1 - the USB Launchpad
+#
+# Both are settable from the web UI (Settings -> Advanced -> Control Surfaces).
+# padd watches the directory and, when either changes, rewrites the descriptor
+# and runs /usr/bin/looppad-hmi-restart to restart mod-ui and itself - see that
+# script for why the restart is needed and why it is not done in-process.
+#
+# padd GENERATES /data/config/mod-hardware-descriptor.json at startup, which is
+# what mod-ui reads (see S66modui). The shipped /etc/mod-hardware-descriptor.json
+# is only the pad-only fallback.
+#
+# Actuator numbering is fixed and does not depend on what is enabled:
+# hw_id 0-15 are the pad, 16-79 the Launchpad. Disabling a surface must never
+# renumber the other one - mod-ui silently drops addressings for actuators it
+# does not know about, and the next pedalboard save makes that permanent.
+#
+# Either surface may be enabled but absent. That is a normal state, not an
+# error: padd logs it and carries on with whatever is actually there. The
+# Launchpad is hotplug - plug it in at any time and it lights up.
+#
+# MUST START BEFORE mod-ui (S66modui). mod-ui opens the HMI serial port once,
+# during startup, and never retries. If /dev/ttyHMI0 does not exist yet it
+# falls back to FakeHMI for the life of the process and the pad stays dark -
+# with nothing in the log to say why beyond a single "Using FakeHMI" line.
+#
+# No dependency on jackd or mod-host: padd only touches I2C, /dev/mem and its
+# own pty. It is deliberately numbered below S60jackd so that a failure in the
+# audio stack still leaves the pad testable.
+#
+# Bench use, independent of the whole MOD stack - lights every LED on both
+# surfaces, walks them one at a time so you can see which button is which
+# hw_id, then reports presses:
+#   /etc/init.d/S59padd stop
+#   padd --selftest
+#
+# Pad orientation: write 0, 90, 180 or 270 to /data/config/pad_rotation. padd
+# reads it at startup and rotates both the LED map and the button coordinates,
+# so hw_id N is always the same button as far as mod-ui is concerned.
+
+PIDFILE="/run/padd.pid"
+LOGFILE="/var/log/padd.log"
+
+# Must match MOD_HMI_SERIAL_PORT in S66modui.
+HMI_PORT="/dev/ttyHMI0"
+
+case "$1" in
+    start)
+        # No taskset here: padd pins itself off the isolated CPUs by reading
+        # /sys/devices/system/cpu/isolated at startup. Its LED thread runs
+        # SCHED_FIFO at max priority and wakes every millisecond, which would
+        # outrank jackd's -P70 if they shared the audio core. Nothing to
+        # configure - the kernel's own isolcpus list is the source of truth.
+        echo "Starting padd..."
+        # Redirect inside the child - see the note in S60jackd. Without the
+        # wrapping shell, start-stop-daemon -b throws the output away, and
+        # padd's startup diagnostics (I2C open, GPIO mmap, the pty it picked)
+        # are the only way to tell a wiring fault from a permissions one.
+        start-stop-daemon -S -b -m -p "${PIDFILE}" \
+            -x /bin/sh -- -c "exec /usr/bin/padd --port ${HMI_PORT} \
+                >> ${LOGFILE} 2>&1"
+
+        # mod-ui starts a few scripts later and needs the port to exist by
+        # then, so wait for it rather than for the pidfile.
+        i=0
+        while [ $i -lt 30 ] && [ ! -e "${HMI_PORT}" ]; do
+            sleep 0.1; i=$((i + 1))
+        done
+
+        if [ -e "${HMI_PORT}" ]; then
+            echo "padd started (PID: $(cat ${PIDFILE} 2>/dev/null)), HMI on ${HMI_PORT}"
+        else
+            echo "padd: ${HMI_PORT} did not appear - see ${LOGFILE}"
+        fi
+        ;;
+    stop)
+        echo "Stopping padd..."
+        start-stop-daemon -K -p "${PIDFILE}" 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+    restart)
+        # Restarting padd behind a running mod-ui does NOT reconnect it: the
+        # old pty is gone and mod-ui holds a dead stream. Restart mod-ui too.
+        "$0" stop; sleep 1; "$0" start ;;
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat ${PIDFILE})" 2>/dev/null; then
+            echo "padd running (PID $(cat ${PIDFILE})), HMI on ${HMI_PORT}"
+        else
+            echo "padd not running"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

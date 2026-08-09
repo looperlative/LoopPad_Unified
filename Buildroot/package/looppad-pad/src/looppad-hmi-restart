@@ -1,0 +1,41 @@
+#!/bin/sh
+# Restart the HMI stack after the set of enabled control surfaces changed.
+#
+# padd spawns this (detached, in its own session) when it sees
+# /data/config/pad_enabled or /data/config/launchpad_enabled change. It is not
+# meant to be run by hand, though nothing breaks if it is.
+#
+# Why a helper rather than padd doing it itself: padd is one of the two things
+# being restarted, and the script that restarts it is this one. Running it from
+# inside padd's own process group would have padd killing the script that is
+# meant to bring it back.
+#
+# ORDER MATTERS. mod-ui opens the HMI serial port once, at startup, and never
+# retries; padd creates that port. So mod-ui has to be down while padd's pty is
+# replaced, and back up only afterwards:
+#
+#   1. stop mod-ui       - it is holding a pty that is about to disappear
+#   2. restart padd      - reads the new config, writes the new descriptor,
+#                          creates a fresh /dev/ttyHMI0
+#   3. start mod-ui      - opens that port and reads the new actuator list
+#
+# The descriptor has to be rewritten because mod-ui reads it exactly once, in
+# Addressings.__init__. Nothing re-reads it, no signal reloads it, and a browser
+# refresh is not enough - HARDWARE_PROFILE comes from that one snapshot.
+
+PADD="/etc/init.d/S59padd"
+MODUI="/etc/init.d/S66modui"
+
+# padd forked us and is still running; give it a moment to finish writing the
+# descriptor and flush its log before we pull it out from under itself.
+sleep 1
+
+logger -t looppad-hmi-restart "control surface config changed, restarting HMI stack"
+
+[ -x "${MODUI}" ] && "${MODUI}" stop
+[ -x "${PADD}" ]  && "${PADD}" restart
+[ -x "${MODUI}" ] && "${MODUI}" start
+
+logger -t looppad-hmi-restart "done"
+
+exit 0

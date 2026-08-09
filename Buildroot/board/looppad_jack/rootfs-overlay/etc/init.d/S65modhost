@@ -1,0 +1,106 @@
+#!/bin/sh
+# MOD Audio LV2 host. Runs plugins in a JACK client and takes commands on a
+# TCP socket; mod-ui (S66modui) drives it.
+#
+# Usable directly, which is the quickest way to check it independently of the
+# web UI:
+#   echo "add http://lv2plug.in/plugins/eg-amp 0" | nc localhost 5555
+#   -> resp 0
+#
+# A mod-host sitting in inet_csk_accept is NORMAL, not hung. It blocks
+# accepting a client on the FEEDBACK port (PORT+1) before it will service any
+# command on PORT, so a bare "connect to 5555 and send a command" appears to
+# hang forever. Connect 5556 first, then 5555. This was twice misread as a
+# dead or wedged host.
+#
+# Also: busybox netstat has no -p. "netstat -ltnp" fails and prints nothing,
+# which reads as "not listening" when the socket is fine. Use "netstat -ltn".
+#
+# NOTE: mod-host and lv2chain cannot both be useful at once - whichever
+# connects first owns the chain. lv2chain is the bench tool; stop mod-host
+# before using it.
+
+PIDFILE="/run/mod-host.pid"
+LOGFILE="/var/log/mod-host.log"
+
+PORT=5555         # command socket; mod-ui's MOD_DEVICE_HOST_PORT
+FEEDBACK=5556     # mod-host uses PORT+1 for feedback
+
+# Plugins live both in the image and on the data partition. /data/mod/lv2 is
+# the out-of-Buildroot plugin directory (see tools/modplugins/).
+export LV2_PATH="/usr/lib/lv2:/data/mod/lv2"
+
+case "$1" in
+    start)
+        # mod-host is a JACK client and exits immediately if it cannot connect.
+        #
+        # Waiting for /run/jackd.pid is NOT sufficient: start-stop-daemon
+        # creates that file the instant it forks, well before jackd is
+        # accepting clients. Doing so makes mod-host start too early at boot
+        # and die, while starting it by hand later works - which looks like a
+        # mod-host bug rather than a race.
+        #
+        # jack_wait (from jack-example-tools) connects as a real client, so it
+        # returns only once the server will actually accept one.
+        if ! jack_wait -w -t 15 >/dev/null 2>&1; then
+            echo "mod-host: jack server did not come up within 15s, not starting"
+            exit 0
+        fi
+
+        # -n/--nofork is essential. By default mod-host daemonizes itself:
+        #
+        #   $ mod-host -p 5555
+        #   Forking... child PID: 359
+        #
+        # so with start-stop-daemon -b the pidfile records the parent, which
+        # exits immediately - the service looks dead while the real mod-host
+        # keeps running unsupervised. Let start-stop-daemon do the
+        # backgrounding and keep mod-host in the foreground.
+        # Core dumps. mod-host died once while a plugin was being deleted
+        # from the web UI and could not be reproduced afterwards - not from
+        # the protocol side (add/connect/remove on a live graph all survive)
+        # and not by repeating the UI action. An unreproducible crash is only
+        # catchable if the trap is already armed, so arm it permanently:
+        # cores are small relative to /data and cost nothing until one fires.
+        #
+        #   ls /data/cores/    -> if anything is here, mod-host crashed
+        #
+        # Read a core with the cross gdb from the Buildroot toolchain:
+        #   .../aarch64-buildroot-linux-gnu-gdb /usr/bin/mod-host core.mod-host.NNN
+        if [ -d /data ] && mountpoint -q /data; then
+            mkdir -p /data/cores
+            echo "/data/cores/core.%e.%p" > /proc/sys/kernel/core_pattern 2>/dev/null
+        fi
+
+        echo "Starting mod-host on port ${PORT}..."
+        # Redirect inside the child - see the note in S60jackd. Without the
+        # wrapping shell, start-stop-daemon -b throws the output away and
+        # mod-host failures leave an empty log.
+        start-stop-daemon -S -b -m -p "${PIDFILE}" \
+            -x /bin/sh -- -c "ulimit -c unlimited; \
+                exec /usr/bin/mod-host -n -p ${PORT} -f ${FEEDBACK} \
+                >> ${LOGFILE} 2>&1"
+
+        i=0
+        while [ $i -lt 20 ] && [ ! -s "${PIDFILE}" ]; do
+            sleep 0.1; i=$((i + 1))
+        done
+        echo "mod-host started (PID: $(cat ${PIDFILE} 2>/dev/null))"
+        ;;
+    stop)
+        echo "Stopping mod-host..."
+        start-stop-daemon -K -p "${PIDFILE}" 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+    restart)
+        "$0" stop; sleep 1; "$0" start ;;
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat ${PIDFILE})" 2>/dev/null; then
+            echo "mod-host running (PID $(cat ${PIDFILE}))"
+        else
+            echo "mod-host not running"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

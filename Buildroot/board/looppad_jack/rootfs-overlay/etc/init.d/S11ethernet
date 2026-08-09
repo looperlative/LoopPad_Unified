@@ -1,0 +1,109 @@
+#!/bin/sh
+# Ethernet: unconditional DHCP client.
+#
+# Deliberately standalone. Ethernet is the recovery path onto this device, so it
+# must not depend on WiFi state, on /data being mounted, or on an application
+# being present. S10network owns wlan0 only; nothing here reads network_mode.
+#
+# Future software should drive this script (`S11ethernet restart`) rather than
+# invoking dhcpcd directly, so there stays exactly one owner of the interface.
+
+IFACE=eth0
+[ -f /data/config/eth_iface ] && IFACE=$(cat /data/config/eth_iface)
+
+# dhcpcd 10 is built with RUNDIR=/var/run/dhcpcd and writes one pidfile per
+# interface. /var/db/dhcpcd is a symlink to the same place (rootfs is ro).
+PIDFILE="/var/run/dhcpcd/${IFACE}.pid"
+
+# Echo the running dhcpcd pid for IFACE, or nothing if it isn't running.
+running_pid() {
+    [ -f "${PIDFILE}" ] || return 0
+    pid=$(cat "${PIDFILE}" 2>/dev/null)
+    [ -n "${pid}" ] || return 0
+    # Stale pidfiles survive a crash; confirm the process is actually alive.
+    [ -d "/proc/${pid}" ] || return 0
+    echo "${pid}"
+}
+
+start() {
+    printf "Starting %s DHCP client: " "${IFACE}"
+
+    mkdir -p /var/run/dhcpcd
+
+    # bcmgenet is built in, so eth0 normally exists before init runs, but a USB
+    # NIC would not. Bounded wait; never block the rest of the boot.
+    i=0
+    while [ ${i} -lt 20 ]; do
+        ip link show "${IFACE}" >/dev/null 2>&1 && break
+        i=$((i + 1))
+        sleep 0.2
+    done
+
+    if ! ip link show "${IFACE}" >/dev/null 2>&1; then
+        echo "FAIL (no such interface)"
+        return 1
+    fi
+
+    if [ -n "$(running_pid)" ]; then
+        echo "OK (already running)"
+        return 0
+    fi
+
+    ip link set "${IFACE}" up
+
+    # -b backgrounds immediately: no lease wait, no carrier gate. dhcpcd does
+    # its own carrier detection and keeps retrying once the cable is plugged in.
+    if dhcpcd -b "${IFACE}"; then
+        echo "OK"
+    else
+        echo "FAIL"
+        return 1
+    fi
+}
+
+stop() {
+    printf "Stopping %s DHCP client: " "${IFACE}"
+
+    # Never `killall dhcpcd` here - that would take down wlan0's client too.
+    pid=$(running_pid)
+    if [ -n "${pid}" ]; then
+        kill "${pid}" 2>/dev/null
+    else
+        dhcpcd -x "${IFACE}" >/dev/null 2>&1
+    fi
+
+    echo "OK"
+}
+
+status() {
+    pid=$(running_pid)
+    if [ -n "${pid}" ]; then
+        echo "dhcpcd running on ${IFACE} (pid ${pid})"
+    else
+        echo "dhcpcd not running on ${IFACE}"
+    fi
+    ip addr show "${IFACE}" 2>/dev/null | grep -E 'state|inet '
+    [ -n "${pid}" ]
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    restart)
+        stop
+        # dhcpcd needs a moment to release the interface before rebinding.
+        sleep 1
+        start
+        ;;
+    status)
+        status
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

@@ -1,0 +1,1 @@
+console=tty1 root=@ROOT@ rootfstype=ext4 rootwait ro isolcpus=3 nohz_full=3 rcu_nocbs=3 snd_usb_audio.index=1

@@ -1,0 +1,22 @@
+# Root's authorized_keys, baked into the image at build time.
+#
+# Copy this file to "authorized_keys.root" (same directory) and put your own
+# public key in it, one per line, to have every image you build authorise you:
+#
+#     cp authorized_keys.root.example authorized_keys.root
+#     cat ~/.ssh/id_ed25519.pub >> authorized_keys.root
+#
+# authorized_keys.root is gitignored on purpose. A published image must not
+# carry someone else's key, and a published repo must not carry yours.
+#
+# YOU DO NOT NEED THIS TO GET INTO A DEVICE. /etc/init.d/S00mount also reads
+# /boot/authorized_keys - so after writing an SD card, mount its FAT boot
+# partition on any PC and drop your key there:
+#
+#     cp ~/.ssh/id_ed25519.pub /media/<you>/boot/authorized_keys
+#
+# On first boot that key is installed and copied to /data/config/authorized_keys,
+# where it survives reflashing the rootfs. No rebuild required.
+#
+# With no key in any of the three places, SSH refuses every login. Root has no
+# password, so an HDMI console and a USB keyboard are the way back in.

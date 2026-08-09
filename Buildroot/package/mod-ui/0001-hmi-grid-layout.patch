@@ -1,0 +1,136 @@
+From: LoopPad_Jack
+Subject: [PATCH] hardware.js: lay physical button grids out as grids
+
+The addressing dialog builds one table row per actuator, which is fine for
+a handful of footswitches and unusable for the LoopPad: 16 pad buttons plus
+64 Launchpad buttons is an 80-row scrolling list with no relationship to
+where the buttons actually are.
+
+Actuators may now carry three extra keys, which padd puts in the generated
+/data/config/mod-hardware-descriptor.json:
+
+    looppad_grid    name of the physical surface, e.g. "Launchpad"
+    looppad_cols    how many buttons wide it is
+    looppad_label   short cell text, e.g. "A1"
+
+Consecutive actuators sharing a looppad_grid become one table under a
+heading, broken into rows every looppad_cols cells. Actuators without the
+keys render exactly as before, so this is inert on any other device.
+
+The cell styling is injected from JS because the stylesheet that ships is
+css/main.css, a minified build checked into the repository, and the release
+tarball has no node_modules/ to rebuild it from the LESS sources.
+
+Upstream-Status: Inappropriate [device-specific]
+
+---
+--- a/html/js/hardware.js
++++ b/html/js/hardware.js
+@@ -34,6 +34,29 @@
+     return value != null && value.indexOf(pattern) === 0;
+ };
+ 
++// LoopPad: styling for the grid layout in buildDeviceTable below.
++//
++// Injected from here rather than added to css/less/addressings.less because the
++// stylesheet that actually ships is css/main.css, a minified build checked into
++// upstream, and the tarball has no node_modules/ to rebuild it with. An edit to
++// the .less alone would have no effect at runtime.
++//
++// Only geometry is set. Borders, the cursor and the .selected/.disabled states
++// come from the existing .hmi-table rules, so a grid cell looks and behaves
++// exactly like a cell in the plain list.
++function injectGridStyle () {
++    if (document.getElementById('looppad-grid-style') != null) {
++        return
++    }
++    var style = document.createElement('style')
++    style.id = 'looppad-grid-style'
++    style.textContent =
++        '.hmi-table.hmi-grid { width: auto; margin: 0 auto 8px; table-layout: fixed; }' +
++        '.hmi-table.hmi-grid td { width: 54px; height: 36px; padding: 2px;' +
++        ' font-size: 12px; overflow: hidden; white-space: nowrap; }'
++    document.head.appendChild(style)
++}
++
+ function is_control_chain_uri (uri) {
+   if (startsWith(uri, deviceOption)) {
+     return false;
+@@ -520,6 +543,8 @@
+       var row, cell, ctable, uri, uriAddressings, usedAddressings, addressing
+       var actuator, actuatorName, actuatorSubPages, groupActuator, groupAddressings, lastGroupName, subpageTables = {}
+ 
++      injectGridStyle()
++
+       if (ADDRESSING_PAGES > 0)
+       {
+         // build header row
+@@ -620,6 +645,17 @@
+       }
+       else
+       {
++        // LoopPad: an actuator carrying looppad_grid is part of a physical
++        // button grid and is laid out as one, looppad_cols wide, with a heading
++        // per surface. That turns 80 actuators from an unusable 80-row list
++        // into a 4x4 pad and an 8x8 Launchpad the player can point at.
++        //
++        // These keys are ours, set by padd when it generates
++        // /data/config/mod-hardware-descriptor.json; they survive to the
++        // browser because get_actuators() returns HMI actuators verbatim.
++        // Actuators without them keep the upstream one-per-row rendering.
++        var gridName = null, gridCols = 1, gridCount = 0
++
+         for (var actuatorUri in actuators) {
+           if (!startsWith(actuatorUri, deviceOption)) {
+             continue
+@@ -631,9 +667,37 @@
+               deviceTable.append($('<div class="group-strike">'+ actuator.group +'</div>'))
+               table = $('<table/>').addClass('hmi-table')
+               lastGroupName = actuator.group
++              gridName = null
++          }
++
++          if ((actuator.looppad_grid || null) != gridName) {
++            // Close the table in progress, unless nothing has been put in it.
++            if (gridCount > 0 || gridName != null) {
++              deviceTable.append(table)
++              table = $('<table/>').addClass('hmi-table')
++            }
++            gridName = actuator.looppad_grid || null
++            gridCols = actuator.looppad_cols || 1
++            gridCount = 0
++            if (gridName != null) {
++              table.addClass('hmi-grid')
++              // Appended before the table it labels; the table follows either
++              // at the next surface change or at the end of the loop.
++              deviceTable.append($('<div class="group-strike">'+ gridName +'</div>'))
++            }
+           }
+-          row = $('<tr/>')
+-          cell = $('<td data-uri="'+ actuatorUri +'">'+ actuator.name+'</td>')
++
++          // A new row per actuator in list mode, every looppad_cols in a grid.
++          if (gridName == null || gridCount % gridCols == 0) {
++            row = $('<tr/>')
++            table.append(row)
++          }
++          gridCount++
++
++          actuatorName = (gridName != null && actuator.looppad_label)
++                       ? actuator.looppad_label
++                       : actuator.name
++          cell = $('<td data-uri="'+ actuatorUri +'">'+ actuatorName +'</td>')
+ 
+           if (currentAddressing && currentAddressing.uri == actuatorUri) {
+             hmiUriInput.val(currentAddressing.uri)
+@@ -654,8 +718,9 @@
+             }
+           }
+ 
++          // The row was appended to the table when it was created, so that a
++          // grid row can collect several cells before it is closed.
+           row.append(cell)
+-          table.append(row)
+         }
+       }
+ 
