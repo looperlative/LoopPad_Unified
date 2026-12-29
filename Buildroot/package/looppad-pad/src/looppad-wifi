@@ -1,5 +1,5 @@
 #!/bin/sh
-# looppad-wifi ap | boot-reset
+# looppad-wifi ap | client | scan | boot-reset
 #
 # padd's network switching in jack mode. This does the same thing pusalp1 does
 # in pusa mode (pusalp1 handles them).
@@ -9,6 +9,15 @@
 #               10.42.1.1/24 with its own DHCP server, so a laptop on a direct
 #               cable gets an address.
 #
+#   client      The web page's WiFi setting (mod-ui) has written a new
+#               wpa_supplicant.conf. Connects with it, also when WiFi was in
+#               client mode already, and undoes the access point if it was on.
+#
+#   scan        The web page's Find networks. Writes what iw finds to SCAN. As
+#               an access point the radio may refuse, so `ap` scans just before
+#               it switches. A scan that finds nothing leaves the last list and
+#               exits with 1.
+#
 #   boot-reset  padd's first start in each boot. WiFi goes back to client mode
 #               and eth0 back to S11ethernet's DHCP client, so AP mode only
 #               lasts until the next reboot. padd marks the reset as done in
@@ -16,7 +25,9 @@
 #
 # padd starts this detached and never waits for it: switch-network-mode can
 # take a couple of seconds. The lock keeps an AP request and the boot reset
-# from running at the same time.
+# from running at the same time. Whatever may start a daemon gets 9>&-: hostapd,
+# wpa_supplicant and dhcpcd would inherit the lock and hold it for as long as
+# they run.
 #
 # eth0 belongs to S11ethernet, so its DHCP client is stopped and restarted
 # through that script and never by calling dhcpcd directly.
@@ -27,11 +38,48 @@ ETH_IP="10.42.1.1/24"
 ETH_DHCP_RANGE="10.42.1.10,10.42.1.50,255.255.255.0,12h"
 ETH_DNSMASQ_PID="/run/dnsmasq-eth0.pid"
 LOCK="/run/looppad-wifi.lock"
+SCAN="/run/looppad-wifi-scan.txt"
 
 stop_eth_dnsmasq() {
     if [ -f "${ETH_DNSMASQ_PID}" ]; then
         kill "$(cat "${ETH_DNSMASQ_PID}")" 2>/dev/null || true
         rm -f "${ETH_DNSMASQ_PID}"
+    fi
+}
+
+# scan_networks TRIES. wpa_supplicant scans too while it is not connected, and
+# then ours is refused as busy: try again, and at last take what it found.
+# The driver ends a stuck scan after 10 s.
+scan_networks() {
+    FORCE=""
+    pidof hostapd >/dev/null 2>&1 && FORCE="ap-force"
+    n=0
+    while [ ${n} -lt "$1" ]; do
+        [ ${n} -gt 0 ] && sleep 1
+        iw dev wlan0 scan ${FORCE} > "${SCAN}.new" 2>/dev/null
+        if grep -q '^BSS ' "${SCAN}.new"; then
+            mv -f "${SCAN}.new" "${SCAN}"
+            return 0
+        fi
+        n=$((n + 1))
+    done
+    if [ -z "${FORCE}" ]; then
+        iw dev wlan0 scan dump > "${SCAN}.new" 2>/dev/null
+        if grep -q '^BSS ' "${SCAN}.new"; then
+            mv -f "${SCAN}.new" "${SCAN}"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+reset_eth() {
+    if [ -f "${ETH_DNSMASQ_PID}" ] ||
+       ip addr show dev "${ETH_IFACE}" 2>/dev/null | grep -q "inet ${ETH_IP%/*}/"; then
+        echo "looppad-wifi: ${ETH_IFACE} back to DHCP"
+        stop_eth_dnsmasq
+        ip addr flush dev "${ETH_IFACE}"
+        "${ETH}" restart >/dev/null 2>&1 || true
     fi
 }
 
@@ -41,7 +89,11 @@ flock 9
 case "$1" in
     ap)
         echo "looppad-wifi: switching to AP mode"
-        switch-network-mode ap
+        # Held a second time: switching again would drop whoever is connected.
+        if ! pidof hostapd >/dev/null 2>&1; then
+            scan_networks 1
+            switch-network-mode ap 9>&-
+        fi
 
         # Static address and DHCP server on eth0, for a direct cable.
         "${ETH}" stop >/dev/null 2>&1 || true
@@ -56,7 +108,19 @@ case "$1" in
             --interface="${ETH_IFACE}" \
             --bind-interfaces \
             --dhcp-range="${ETH_DHCP_RANGE}" \
-            --pid-file="${ETH_DNSMASQ_PID}"
+            --pid-file="${ETH_DNSMASQ_PID}" 9>&-
+        ;;
+
+    client)
+        echo "looppad-wifi: connecting with the saved WiFi settings"
+        # Still running if WiFi was in client mode; a second one would not start.
+        dhcpcd -x wlan0 >/dev/null 2>&1 || true
+        switch-network-mode client quiet 9>&-
+        reset_eth 9>&-
+        ;;
+
+    scan)
+        scan_networks 3
         ;;
 
     boot-reset)
@@ -66,20 +130,14 @@ case "$1" in
         if [ "$(cat /data/config/network_mode 2>/dev/null)" = ap ] ||
            pidof hostapd >/dev/null 2>&1; then
             echo "looppad-wifi: boot reset to WiFi client mode"
-            switch-network-mode client quiet
+            switch-network-mode client quiet 9>&-
         fi
 
-        if [ -f "${ETH_DNSMASQ_PID}" ] ||
-           ip addr show dev "${ETH_IFACE}" 2>/dev/null | grep -q "inet ${ETH_IP%/*}/"; then
-            echo "looppad-wifi: boot reset of ${ETH_IFACE} to DHCP"
-            stop_eth_dnsmasq
-            ip addr flush dev "${ETH_IFACE}"
-            "${ETH}" restart >/dev/null 2>&1 || true
-        fi
+        reset_eth 9>&-
         ;;
 
     *)
-        echo "Usage: looppad-wifi ap|boot-reset" >&2
+        echo "Usage: looppad-wifi ap|client|scan|boot-reset" >&2
         exit 2
         ;;
 esac

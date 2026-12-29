@@ -112,10 +112,9 @@ The rollback stick uses the same colours: blue checks (pad 1-2), amber while the
 ## Testing without a device
 
 ```
-tools/legacy-upgrade/build.sh              # needs an armhf gcc (CROSS=) and Docker
-build/lpupgrade verify <unzipped stick>/looppad-upgrade     # runs through qemu binfmt
-build/lpupgrade extract-app /tmp/app && cmp /tmp/app build/legacy-pusalp1
-build/lpupgrade mbr show <card image>
+prebuilt/lpupgrade verify <unzipped stick>/looppad-upgrade     # runs through qemu binfmt
+prebuilt/lpupgrade extract-app /tmp/app && file /tmp/app       # LoopPad_OS's 32-bit pusalp1
+prebuilt/lpupgrade mbr show <card image>
 ```
 
 `upgrade.sh` runs under LoopPad_OS's own busybox in bwrap against a sparse card image; `looppad-commit`, `S04migrate` and `looppad-rollback` under the new OS's userspace the same way. In both, BusyBox `mountpoint` and `pidof` need stubs (bind mounts share the device number; qemu-binfmt replaces `argv[0]`).

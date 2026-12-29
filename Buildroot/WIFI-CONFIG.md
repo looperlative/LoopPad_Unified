@@ -16,7 +16,24 @@ The device connects to an existing WiFi network. DHCP assigns its IP address.
 
 ### Configure credentials
 
-Edit `/data/config/wpa_supplicant.conf` on the device:
+In the web page, open Settings, Advanced, WiFi Network. Enter the network name and
+password, and press **Save and connect**. **Find networks** lists what is in range,
+so that you can pick the name. This also works while the LoopPad is an
+access point: it then leaves AP mode and joins the network. The page keeps one
+network; a file with several is saved as `wpa_supplicant.conf.old` first. Networks
+that accept only WPA3 are not supported.
+
+Below the button the page then shows the LoopPad's WiFi address with a link to it, or
+why it could not join (refused, usually a wrong password; not found; no address). If
+the page was opened through the WiFi that was switched, it loses its connection before
+there is an address. It then links to the LoopPad's name, such as
+`http://looppad:8888/`, which works if the router knows the names of its clients.
+
+As an access point, the LoopPad tries to search as well (`iw ... scan ap-force`),
+which can interrupt the connection to it. If it cannot, the page shows the list
+saved in `/run/looppad-wifi-scan.txt` just before it became an access point.
+
+Or by hand: edit `/data/config/wpa_supplicant.conf` on the device:
 
 ```sh
 ssh root@<device-ip>

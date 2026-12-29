@@ -25,14 +25,14 @@ mode. (Some files and commands call MOD mode `jack`.)
 
 ## Install
 
-The newest release is **pi4-v2.0-rc1**, a test release:
+The newest release is **pi4-v2.0-rc2**, a test release:
 
 | Download | For |
 |---|---|
-| [Card image](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1.img.xz) | A new card |
-| [USB upgrade](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-usb.zip) | Upgrading, with your loops and settings kept |
-| [USB rollback](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-rollback-usb.zip) | Going back to LoopPad_OS |
-| [Source of the free programs](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-sources.tar) | Not needed to use or build the system |
+| [Card image](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc2/looppad-pi4-v2.0-rc2.img.xz) | A new card |
+| [USB upgrade](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc2/looppad-pi4-v2.0-rc2-usb.zip) | Upgrading, with your loops and settings kept |
+| [USB rollback](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc2/looppad-pi4-v2.0-rc2-rollback-usb.zip) | Going back to LoopPad_OS |
+| [Source of the free programs](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc2/looppad-pi4-v2.0-rc2-sources.tar) | Not needed to use or build the system |
 
 Add `.sha256` to a link for its checksum. What is new in each release is on the
 Releases page of this repository.
@@ -55,13 +55,15 @@ stick, and restore it.
 
 ## Network and passwords
 
-- Ethernet works when you plug it in. For WiFi, see
+- Ethernet works when you plug it in. Set the WiFi network in the web page, under
+  Settings, Advanced. For more about WiFi, see
   [`Buildroot/WIFI-CONFIG.md`](Buildroot/WIFI-CONFIG.md).
 - The LoopPad's own WiFi network uses the password `looperlative` on every
   device. Change it if other people can reach your LoopPad.
 - The web page has no password. Use the LoopPad only on networks you trust.
-- SSH accepts only a key that you put on the card yourself: copy your public key
-  to the card's `boot` partition as `authorized_keys`.
+- SSH accepts only keys. Download one in the web page, under Settings, Advanced, or
+  copy your own public key to the card's `boot` partition as `authorized_keys`.
+  Anyone who can open the web page can download a key and log in as `root`.
 - `root` has no password at a keyboard and screen connected to the device.
 
 ## Build it yourself

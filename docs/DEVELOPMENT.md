@@ -294,6 +294,10 @@ build your own images, put your key in
 instead (gitignored; see the `.example` beside it) and every build authorises
 you.
 
+Or let the unit make one: in the web page, Settings, Advanced, SSH Access downloads
+a new private key. Its public half goes into `/data/config/authorized_keys` with
+the label `looppad-web-page`; the next download replaces the line with that label.
+
 With no key in any of those places SSH refuses every login. Root has no
 password, so an HDMI console and a USB keyboard are the way back in.
 

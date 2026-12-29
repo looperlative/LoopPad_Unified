@@ -74,6 +74,12 @@ case "${MODE}" in
         killall hostapd 2>/dev/null || true
         killall dnsmasq 2>/dev/null || true
         killall wpa_supplicant 2>/dev/null || true
+        # Both must have let go of wlan0: one that is still exiting would take
+        # the interface, or the new control socket, down with it.
+        for i in $(seq 1 20); do
+            pgrep 'wpa_supplicant|hostapd' >/dev/null 2>&1 || break
+            sleep 0.1
+        done
         rm -f /run/wpa_supplicant/wlan0
 
         ip addr flush dev wlan0
