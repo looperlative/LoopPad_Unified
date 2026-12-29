@@ -55,7 +55,41 @@ STAGE="$2"          # output .../lv2
 CC_BIN="$3"
 SYSROOT="$4"
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SWH_PATCHES="${HERE}/../../Buildroot/package/swh-lv2"
+
 cd "${SWH_SRC}"
+
+# (0) Bug fixes, shared with Buildroot's (currently disabled) swh-lv2 package.
+# The fork tracks upstream closely enough that one patch serves both trees, so
+# they live in the Buildroot package directory, where Buildroot picks them up
+# automatically if BR2_PACKAGE_SWH_LV2 is ever turned back on.
+#
+# The patches touch only plugin.xml, the source of truth. Everything derived
+# from it is then deleted so the codegen rules rebuild it - using the fork's own
+# xslt, so MOD's additions to the .ttl survive. That has to include the .so:
+# plugin.c and plugin.ttl are INTERMEDIATE files of a chain rule, so a missing
+# one does not make an existing plugin.so out of date, and deleting the sources
+# alone would silently rebuild nothing on the second run. plugin.c is checked
+# into the fork besides (see trap 1 below).
+#
+# build-plugins.sh reuses an already-extracted swh-lv2-master across runs, so
+# skip anything that is already in - a reverse dry-run is the reliable test.
+# Everything else stays under `set -e`, so a patch that has really gone stale
+# against a newer fork fails the build instead of being silently dropped.
+for p in "${SWH_PATCHES}"/*.patch; do
+    [ -f "${p}" ] || continue
+    if patch -p1 -R --dry-run --silent < "${p}" >/dev/null 2>&1; then
+        echo "  swh: $(basename "${p}") already applied"
+    else
+        patch -p1 --no-backup-if-mismatch < "${p}" >/dev/null
+        echo "  swh: applied $(basename "${p}")"
+    fi
+    for d in $(sed -n 's|^+++ b/\(plugins/[^/]*\.lv2\)/.*|\1|p' "${p}" | sort -u); do
+        rm -f "${d}"/plugin.c "${d}"/plugin.ttl "${d}"/plugin.o \
+              "${d}"/plugin.so "${d}"/plugin-*.so "${d}"/manifest.ttl
+    done
+done
 
 # (1) Generate the manifests the build assumes already exist.
 n=0

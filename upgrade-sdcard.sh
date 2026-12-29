@@ -6,7 +6,7 @@
 #
 # Writes the new rootfs to whichever A/B slot is NOT currently active, installs
 # that slot's kernel/DTB/overlays, and flips the active slot. The data partition
-# (p4) is never opened. Roll back with ./rollback-sdcard.sh.
+# (p4, or p3 on a card migrated from LoopPad_OS) is never opened. Roll back with ./rollback-sdcard.sh.
 #
 # Requires a card already carrying the 4-partition A/B layout. For an old
 # 3-partition card, do a one-time ./flash-sdcard.sh first (that WIPES /data).
@@ -41,7 +41,8 @@ trap 'umount_boot "${MNT}"' EXIT
 
 ACTIVE="$(read_slot "${MNT}")"
 TARGET="$(other_slot "${ACTIVE}")"
-TARGET_PART="$(slot_partition "${TARGET}")"
+TARGET_PART="$(slot_partition "${MNT}" "${TARGET}")"
+DATA_PART="$(part_from_map "${MNT}" DATA)"
 TARGET_DEV="${DEV}${TARGET_PART}"
 
 [ -b "${TARGET_DEV}" ] || die "${TARGET_DEV} does not exist"
@@ -60,11 +61,21 @@ echo "Writing slot:  ${TARGET}  -> ${TARGET_DEV}"
 echo "New rootfs:    ${ROOTFS}"
 echo "               $(numfmt --to=iec "${ROOTFS_SIZE}")  built $(date -r "${ROOTFS}" '+%Y-%m-%d %H:%M')"
 echo
-echo "/data (${DEV}4) will NOT be touched."
+echo "/data (${DEV}${DATA_PART}) will NOT be touched."
 read -r -p "Type UPGRADE to continue: " reply
 [ "${reply}" = "UPGRADE" ] || die "aborted"
 
 # --- Write the inactive slot ----------------------------------------------
+
+# On a card migrated from LoopPad_OS, slot A still holds LoopPad_OS and
+# /boot/legacy its boot files (rollback-sdcard.sh --legacy). Writing slot A
+# ends that: drop legacy/ first, so it can never boot the old kernel on the
+# new rootfs.
+if [ "${TARGET}" = "A" ] && sudo test -d "${MNT}/legacy"; then
+    echo "Slot A held LoopPad_OS; removing /boot/legacy (no more --legacy rollback)."
+    sudo rm -rf "${MNT}/legacy"
+    sync
+fi
 
 echo "Writing rootfs to slot ${TARGET}..."
 sudo dd if="${ROOTFS}" of="${TARGET_DEV}" bs=4M status=progress conv=fsync
@@ -83,7 +94,8 @@ sudo cp "${IMAGES}/slots/${TARGET}/cmdline.txt" "${MNT}/slots/${TARGET}/cmdline.
 # NOT looppad-board.txt, which config.txt `include`s: that is device state (which
 # board this unit is), owned by /etc/init.d/S06boardvariant, and copying the
 # build's copy would flip a Pisound back to the CS4270 overlay on every upgrade.
-sudo cp "${IMAGES}/config.txt"  "${MNT}/config.txt"
+# Staged as config.txt.new: activate_slot puts it in place last.
+sudo cp "${IMAGES}/config.txt"  "${MNT}/config.txt.new"
 sudo cp "${IMAGES}/start4.elf"  "${MNT}/start4.elf"
 sudo cp "${IMAGES}/fixup4.dat"  "${MNT}/fixup4.dat"
 

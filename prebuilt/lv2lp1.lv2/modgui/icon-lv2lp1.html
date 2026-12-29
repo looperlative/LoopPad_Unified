@@ -1,0 +1,84 @@
+<!--
+  LP1 pedal icon.
+
+  The port loops are copied from mod-ui's default template
+  (html/resources/templates/pedal-default.html) with one addition: a
+  .lp1-port-label span carrying {{name}}, which is the port's lv2:name from
+  lv2lp1.ttl.  The default template shows the name only as a title= tooltip, and
+  with three inputs and nine outputs that means hovering every jack in turn to
+  find the one you want.
+
+  Everything else about each jack div -- mod-role, mod-port-symbol and the
+  mod-input/mod-output classes -- must stay exactly as the default template has
+  it.  modgui.js:1148-1151 assigns mod-audio-input/mod-midi-output by role, and
+  pedalboard.js:1252-1255 keys connection type checking off those classes.
+-->
+<div class="mod-pedal lp1{{{cns}}}">
+    <div mod-role="drag-handle" class="mod-drag-handle"></div>
+
+    <div class="lp1-logo"></div>
+    <div class="lp1-model">{{label}}</div>
+    <div class="lp1-strapline">Eight track looper</div>
+
+    <!--
+      Simulated track LEDs.  These are driven from javascript.js, which is the
+      only route a monitored control output port has into a modgui.  The
+      mod-port-symbol attribute is what the script looks them up by, so it has
+      to match the port symbols in lv2lp1.ttl.
+    -->
+    <div class="lp1-tracks">
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track1_state"></div><span class="lp1-track-num">1</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track2_state"></div><span class="lp1-track-num">2</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track3_state"></div><span class="lp1-track-num">3</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track4_state"></div><span class="lp1-track-num">4</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track5_state"></div><span class="lp1-track-num">5</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track6_state"></div><span class="lp1-track-num">6</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track7_state"></div><span class="lp1-track-num">7</span></div>
+        <div class="lp1-track"><div class="lp1-led" mod-port-symbol="track8_state"></div><span class="lp1-track-num">8</span></div>
+    </div>
+
+    <div class="mod-light on" mod-role="bypass-light"></div>
+    <div class="mod-footswitch" mod-role="bypass"></div>
+
+    <div class="mod-pedal-input">
+        {{#effect.ports.audio.input}}
+        <div class="mod-input mod-input-disconnected" title="{{name}}" mod-role="input-audio-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-input-image"></div>
+            <span class="lp1-port-label">{{name}}</span>
+        </div>
+        {{/effect.ports.audio.input}}
+        {{#effect.ports.midi.input}}
+        <div class="mod-input mod-input-disconnected" title="{{name}}" mod-role="input-midi-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-input-image"></div>
+            <span class="lp1-port-label lp1-port-label-midi">{{name}}</span>
+        </div>
+        {{/effect.ports.midi.input}}
+        {{#effect.ports.cv.input}}
+        <div class="mod-input mod-input-disconnected" title="{{name}}" mod-role="input-cv-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-input-image"></div>
+            <span class="lp1-port-label">{{name}}</span>
+        </div>
+        {{/effect.ports.cv.input}}
+    </div>
+
+    <div class="mod-pedal-output">
+        {{#effect.ports.audio.output}}
+        <div class="mod-output mod-output-disconnected" title="{{name}}" mod-role="output-audio-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-output-image"></div>
+            <span class="lp1-port-label">{{name}}</span>
+        </div>
+        {{/effect.ports.audio.output}}
+        {{#effect.ports.midi.output}}
+        <div class="mod-output mod-output-disconnected" title="{{name}}" mod-role="output-midi-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-output-image"></div>
+            <span class="lp1-port-label lp1-port-label-midi">{{name}}</span>
+        </div>
+        {{/effect.ports.midi.output}}
+        {{#effect.ports.cv.output}}
+        <div class="mod-output mod-output-disconnected" title="{{name}}" mod-role="output-cv-port" mod-port-symbol="{{symbol}}">
+            <div class="mod-pedal-output-image"></div>
+            <span class="lp1-port-label">{{name}}</span>
+        </div>
+        {{/effect.ports.cv.output}}
+    </div>
+</div>

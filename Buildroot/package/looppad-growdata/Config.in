@@ -1,0 +1,10 @@
+config BR2_PACKAGE_LOOPPAD_GROWDATA
+	bool "looppad-growdata"
+	help
+	  Grows the /data partition, and the mounted ext4 filesystem on it,
+	  to fill the SD card. Run by /etc/init.d/S00mount, so a card written
+	  with Raspberry Pi Imager or dd needs no Linux PC to finish it.
+
+	  Uses kernel interfaces only (BLKPG, EXT4_IOC_RESIZE_FS): no parted
+	  or resize2fs on the target. Leaves a card migrated from LoopPad_OS
+	  alone, where rootfs slot B follows /data.

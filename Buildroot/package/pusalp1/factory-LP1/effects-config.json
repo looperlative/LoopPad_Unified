@@ -1,0 +1,14 @@
+{
+  "gran_delay_enabled":0,
+  "gran_grain_size_ms":178,
+  "gran_delay_ms":335,
+  "gran_density":4,
+  "gran_reverse_pct":48,
+  "gran_mod_depth_pct":0,
+  "gran_mod_rate_cHz":51,
+  "gran_wet_pct":100,
+  "gran_dry_pct":47,
+  "gran_feedback_pct":59,
+  "gran_jitter_pct":95,
+  "gran_spray_ms":96
+}

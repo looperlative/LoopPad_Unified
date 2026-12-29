@@ -1,0 +1,131 @@
+From: LoopPad_Jack
+Subject: [PATCH] host: aggregated MIDI is the only mode
+
+Replaces 0005-host-never-enter-aggregated-midi-without-a-merger.patch, which
+clamped aggregated mode OFF. That was right while the image could not build
+mod-midi-merger; the image builds it now, and the clamp is exactly backwards.
+
+WHY AGGREGATED AT ALL. Controllers get plugged and unplugged at gigs and the
+player has no laptop to fix routing when it happens. Separated mode cannot
+survive that. Each pedalboard stores its MIDI connections per device, by name,
+and mod/host.py's load() registers a live device only if its name is already in
+the bundle:
+
+    for name, symbol in mappedNewMidiIns.items():
+        if name not in mappedOldMidiIns.values():
+            continue
+
+so a controller that is new to the pedalboard cannot be added by connecting it
+and saving -- the load that precedes the save has already dropped it. A device
+absent at load time is likewise dropped and erased by the next save. Observed on
+this device: a pedalboard carrying dead references to "SINCO MIDI 2" and four
+Morningstar ports that can never match again, and a VirMIDI connection that
+disappeared on every restart no matter how often it was re-made and saved.
+
+Aggregated mode has no per-device state to lose. The merger attaches itself to
+any MIDI capture port that appears, so one "All MIDI In" keeps working while the
+device set changes underneath it. That is how the dedicated LP1 software on this
+same hardware has always behaved.
+
+THREE HUNKS.
+
+load() ignores the bundle's midi_separated_mode. Upstream adopts it, so loading
+a pedalboard saved in separated mode drags the whole box back -- unloading the
+merger through mod-host on the way, and leaving hotplugged controllers unrouted.
+Forcing it also means self.midi_aggregated_mode is already True by then (mod-host
+loads the merger at startup, see patches/mod-host/0010), the != comparison is
+false, and no feature_enable is queued at all. That matters: load() is a plain
+function, not a coroutine, so it cannot wait for mod-host's answer, and upstream
+calls set_midi_devices_change_mode() immediately after queueing the request. The
+two sides evaluate "is there a merger" at different moments and can disagree.
+Not entering the transition is simpler than winning the race.
+
+set_midi_devices_change_mode() refuses to go back. This covers the MIDI Ports
+dialog, the other way the mode can change. Guarded on the merger existing, so a
+build without the package still falls back to separated -- the failure the
+replaced patch existed to prevent is still prevented.
+
+load_pb_connections() drops per-device arcs while aggregated. In aggregated mode
+the remap tables are empty by construction, so an arc naming midi_capture_N is
+not remapped; it reaches _fix_host_connection_port()'s "system:%s" fallback and
+becomes a raw hardware connection, which is precisely what steps 1-2 of
+effects_aggregated_midi_enable() just tore down. Every pedalboard written before
+this change carries such arcs.
+
+WHAT THIS COSTS. A bundle saved in separated mode no longer round-trips: its
+per-device arcs are dropped rather than restored, and re-saving writes the
+aggregated form. That is the intended trade. Serial MIDI is also not advertised
+in aggregated mode (websocket_opened skips serial_midi_in/out) -- irrelevant
+here, nothing on this device uses ttymidi.
+
+--- a/mod/host.py
++++ b/mod/host.py
+@@ -3490,7 +3490,21 @@
+         self.msg_callback("loading_start %i 0" % int(isDefault))
+         self.msg_callback("size %d %d" % (pb['width'],pb['height']))
+ 
+-        midi_aggregated_mode = not pb.get('midi_separated_mode', True)
++        # AGGREGATED IS A PROPERTY OF THE BOX, NOT OF A SONG.
++        #
++        # Upstream stores the mode per pedalboard and adopts whatever the bundle
++        # says, so loading a pedalboard saved in separated mode drags the whole
++        # device back to separated -- which, on the way, has mod-host unload the
++        # merger and leaves every hotplugged controller unrouted until someone
++        # with a browser fixes it. On a box whose MIDI devices come and go
++        # between songs that is the wrong way round.
++        #
++        # Ignoring the stored flag also means self.midi_aggregated_mode is
++        # already True here (mod-host loads the merger at startup, so init_jack
++        # saw it), the comparison below is false, and no feature_enable is sent
++        # at all -- which sidesteps the fact that load() is not a coroutine and
++        # cannot wait for mod-host to answer one.
++        midi_aggregated_mode = True
+         midi_loopback = pb.get('midi_loopback', False)
+ 
+         if self.midi_aggregated_mode != midi_aggregated_mode:
+@@ -3923,6 +3937,18 @@
+             doConnectionNow = True
+             aliasname1 = aliasname2 = None
+ 
++            # In aggregated mode the mappedOld/New tables are empty by
++            # construction, so a stale arc naming a per-device port is not
++            # remapped -- it falls through to _fix_host_connection_port()'s
++            # "system:%s" guess and we hand mod-host a raw hardware connection
++            # it has just finished tearing down. Every pedalboard saved before
++            # the switch carries such arcs. Drop them; All MIDI In is the only
++            # hardware MIDI source now, and re-saving the bundle writes that.
++            if self.midi_aggregated_mode:
++                if (c['source'].startswith("midi_capture_") or
++                    c['target'].startswith("midi_playback_")):
++                    continue
++
+             if c['source'] in mappedOldMidiIns.keys():
+                 aliasname1 = mappedOldMidiIns[c['source']]
+                 try:
+@@ -6829,6 +6855,26 @@
+             self.set_midi_devices_separated(newDevs)
+ 
+     def set_midi_devices_change_mode(self, midi_aggregated_mode):
++        # The other half of "aggregated is a property of the box": this covers
++        # the MIDI Ports dialog, where the mode is otherwise a user choice.
++        #
++        # Separated mode is what this device used to run, and it loses bindings.
++        # Addressings.load() drops any actuator missing from the descriptor and
++        # the next save makes that permanent; the per-device MIDI ports have the
++        # same shape of bug, keyed on device name rather than actuator uri. A
++        # controller that was unplugged when the pedalboard loaded is simply
++        # gone from it afterwards. Aggregated mode has no per-device state to
++        # lose, which is the entire reason for the merger being here.
++        #
++        # Guarded on the merger actually existing, so a build without the
++        # mod-midi-merger package still falls back to separated rather than
++        # asking for a mode that cannot work -- the concern the patch this
++        # replaces was written to address.
++        if not midi_aggregated_mode and (has_midi_merger_output_port() or
++                                         has_midi_broadcaster_input_port()):
++            print("mod-ui: staying in aggregated MIDI mode")
++            return
++
+         # from separated to aggregated mode
+         if midi_aggregated_mode:
+             # Remove Serial MIDI ports

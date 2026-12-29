@@ -4,8 +4,8 @@
 #   ./restore-data.sh                          # /dev/sdf <- ~/looppad-data-backup.tar.gz
 #   ./restore-data.sh /dev/sdX [backup.tar.gz]
 #
-# Mounts the data partition (p4) on a temporary directory (never /mnt) and
-# unpacks the tarball into it. Only p4 is touched.
+# Mounts the data partition (p4, or p3 on a migrated card) on a temporary directory (never /mnt) and
+# unpacks the tarball into it. Only the data partition is touched.
 #
 # Typically run right after ./flash-sdcard.sh, to carry /data across the
 # one-time migration to the A/B layout. Restoring /data/dropbear keeps the SSH
@@ -29,10 +29,11 @@ require_ab_layout "${DEV}"
 
 unmount_all_parts "${DEV}"
 
-MNT="$(mount_data "${DEV}")"
+DATA_PART="$(data_partition "${DEV}")"
+MNT="$(mount_part "${DEV}" "${DATA_PART}")"
 trap 'umount_data "${MNT}"' EXIT
 
-echo "Card:    ${DEV}  (data partition ${DEV}4)"
+echo "Card:    ${DEV}  (data partition ${DEV}${DATA_PART})"
 echo "Backup:  ${BACKUP}  ($(stat -c %s "${BACKUP}" | numfmt --to=iec))"
 echo
 echo "Currently on the card:"
@@ -46,7 +47,7 @@ sudo tar xzf "${BACKUP}" -C "${MNT}"
 sync
 
 echo
-echo "Restored. ${DEV}4 now contains:"
+echo "Restored. ${DEV}${DATA_PART} now contains:"
 sudo ls -A "${MNT}" | sed 's/^/    /'
 
 umount_data "${MNT}"

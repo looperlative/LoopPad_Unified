@@ -3,8 +3,8 @@
 Minimal Buildroot Linux image for the Looperlative LP1 hardware, built as a
 clean base for a **serial LV2 effects chain**. It brings up the on-board
 **CS4270** codec as a real **ALSA sound card** (a proper kernel driver, not the
-old `/dev/mem` user-space path), runs **JACK1** on it, and ships the **LV2 +
-lilv** stack so a future host client can chain plugins.
+old `/dev/mem` user-space path), runs **JACK2** on it, and ships the **LV2 +
+lilv** stack that mod-host uses to chain plugins.
 
 - Target: **Raspberry Pi 4 (BCM2711), 64-bit (aarch64)**
 - Kernel: **rpi-6.12.y**, **PREEMPT_RT** (in-tree; no external patch)
@@ -13,14 +13,10 @@ lilv** stack so a future host client can chain plugins.
   **bcm2835-i2s** (clock consumer), 48 kHz / S24, via a small custom ASoC
   machine driver + a device-tree overlay.
 
-This tree is independent of `~/Sources/LoopPad_OS/` (which is left untouched).
-Future apps (the LV2 effects-chain host) live in sibling directories under
-`~/Sources/LoopPad_Jack/`.
-
 ## Directory layout
 
 ```
-LoopPad_Jack/Buildroot/
+LoopPad_Unified/Buildroot/
 ├── build/                              ← created by setup.sh (.gitignore'd)
 │   ├── linux/                          (raspberrypi/linux, rpi-6.12.y)
 │   ├── buildroot/                      (Buildroot 2025.02 LTS)
@@ -108,7 +104,7 @@ sudo apt install \
 ## Step 1 — Set up the build tree
 
 ```sh
-cd ~/Sources/LoopPad_Jack/Buildroot
+cd LoopPad_Unified/Buildroot
 ./setup.sh
 ```
 Clones `raspberrypi/linux` (`rpi-6.12.y`) into `build/linux` and downloads
@@ -118,7 +114,7 @@ Buildroot into `build/buildroot`. PREEMPT_RT is enabled via the kernel fragment
 ## Step 2 — Configure
 
 ```sh
-cd ~/Sources/LoopPad_Jack/Buildroot/build/buildroot
+cd LoopPad_Unified/Buildroot/build/buildroot
 make O=../output BR2_EXTERNAL=../.. looppad_jack_defconfig
 ```
 
@@ -140,6 +136,11 @@ From the repo root (one level up from `Buildroot/`):
 This is the **destructive** full flash: it writes all four partitions and wipes
 `/data`. It also expands the data partition (p4) to fill the card afterwards.
 Use it for a new card or to migrate an old 3-partition card.
+
+Without Linux, write a release's `.img.xz` with Raspberry Pi Imager ("Use
+custom", no customisation settings). The device expands `/data` itself at first
+boot: `S00mount` runs `looppad-growdata` (`package/looppad-growdata`), which does
+nothing on a card already full size or migrated from LoopPad_OS.
 
 To update an already-provisioned card while **keeping `/data`**, use
 `./upgrade-sdcard.sh` instead — see "Upgrading without wiping /data" below.
@@ -339,8 +340,8 @@ process with its own pty. Both multiplex behind `/dev/ttyHMI0`.
 | web UI patches | `package/mod-ui/000{1,2,3}-*.patch` |
 | log | `/var/log/padd.log` |
 
-`pad_led.c` is a **verbatim copy** of the driver from the `pusalp1`/`jacklp1`
-tree. Keep it that way — it is the field-proven part, and diverging it stops
+`pad_led.c` is a **verbatim copy** of the driver from
+`pusalp1`. Keep it that way — it is the field-proven part, and diverging it stops
 fixes flowing between the two products. Only `bcmhw.h`/`pad_gpio.c` are local: a
 two-function stand-in for that project's Broadcom register layer, deliberately
 named to match so the copy needs no edits.
@@ -373,6 +374,26 @@ is replaced.
 Enabled but absent is a normal state, not an error. The pad may be enabled on a
 board with no I2C, and the Launchpad is hotplug — plug it in at any time and it
 lights up with whatever is currently addressed to it.
+
+#### When a press does nothing
+
+A button that silently fails to act can die in three places, and from the
+outside they look identical. `/data/config/trace_buttons` makes `padd` log both
+ends of its own path so they can be told apart by counting:
+
+```sh
+echo 1 > /data/config/trace_buttons     # then looppad-hmi-restart
+```
+
+`trace note` is one line per decoded MIDI note, upstream of every filter;
+`trace sent` is one line per frame that reached mod-ui. A press missing from the
+first never left the Launchpad; present in the first and missing from the second
+was dropped by `padd`; present in both and still inert died downstream. Absent
+means off, and it costs nothing when off.
+
+`padd` also reports, at most once every ten seconds, when `hmi_link_send()`
+drops a frame because the pty backed up. That is silent data loss the code used
+to ignore entirely — the send returns -1 and the press is simply gone.
 
 #### Bench testing, no MOD stack involved
 
@@ -452,12 +473,30 @@ reads `/sys/devices/system/cpu/isolated` at startup and avoids those cores, so
 affinity setting to keep in sync.
 
 **Actuator ids must never shift when a surface is disabled.** `Addressings.load()`
-*silently* skips any addressing whose actuator uri is not in the descriptor — no
-log, no warning, nothing in the UI — and the next pedalboard save writes only
-what is in memory, making the loss permanent. So the pad is always hw_id 0–15 and
-the Launchpad always 16–79, whether or not either is enabled. Turning the
-Launchpad off and back on leaves its assignments intact precisely because of
-this. Renumber them and you will quietly eat the player's pedalboards.
+skips any addressing whose actuator uri is not in the descriptor, and the next
+pedalboard save writes only what is in memory, making the loss permanent. So the
+pad is always hw_id 0–15 and the Launchpad always 16–79, whether or not either is
+enabled. Turning the Launchpad off and back on leaves its assignments intact
+precisely because of this. Renumber them and you will quietly eat the player's
+pedalboards.
+
+It used to do that with no log, no warning and nothing in the UI, which is how a
+Pisound box with `pad_enabled=0` ate the pad half of a pedalboard authored on an
+LP1 and presented it as "the MIDI links are missing". `load()` now prints a NOTE
+naming the dropped actuator and the bundle — see
+`package/mod-ui/0009-addressings-say-when-an-addressing-is-dropped.patch`. It is
+still a loss; it is just no longer a silent one. Disabling a surface omits its
+actuators from the descriptor entirely, so anything addressed to them is dropped
+on the next load whether or not the ids of the *other* surface moved.
+
+**A Launchpad button cannot reach the middle of an enumeration.** `padd` knows
+only bypass, toggled, trigger, momentary and reverse — there is no
+`FLAG_CONTROL_ENUMERATION`. An enumeration or `:presets` addressing therefore
+falls into `handle_button()`'s latching branch, which flips to whichever end of
+the range it is not currently nearer to, so only the first and last values are
+reachable and everything between them is unaddressable. Not dropped — genuinely
+unreachable. Stepping through an enumeration needs a real mode in `padd` and a
+matching entry in the descriptor's `"modes"` string.
 
 **mod-ui reads the actuator list exactly once.** `Addressings.__init__` snapshots
 it and nothing calls `init()` again; no signal handler reloads it. A browser
@@ -474,9 +513,10 @@ reap its own children never gets an exit status out of `start-stop-daemon`.
 class-compliant USB MIDI device, so `snd-usb-audio` (`CONFIG_SND_USB_AUDIO=y`,
 `CONFIG_SND_RAWMIDI=y`) gives it a plain character device at
 `/dev/snd/midiC<card>D0` that `read`/`write`/`poll` all work on. No `alsa-lib`
-dependency, no `snd-seq` (still `=m` and never modprobed), and `jackd` still
-starts with no MIDI backend. Discovery is a scan of `/proc/asound/cards` for a
-card mentioning "Launchpad".
+dependency. Discovery is a scan of `/proc/asound/cards` for a card mentioning
+"Launchpad". The sequencer *is* now built in and `jackd` *does* now start with a
+MIDI backend — see [MIDI](#midi) — but none of that is in this path; `padd` still
+talks to the device directly, and the two arrangements are kept apart on purpose.
 
 **Programmer mode, or the grid does nothing useful.** The MK3 boots into its
 session layout. `F0 00 20 29 02 0D 00 7F F7` switches it to programmer mode,
@@ -499,6 +539,456 @@ timer in the poll loop and no periodic MIDI traffic.
 
 **Restarting `padd` does not reconnect a running mod-ui** — see above; it is the
 same trap that shapes the restart ordering.
+
+### MIDI
+
+MIDI on this box is USB only. There are no DIN or TRS jacks on the LP1 and no
+UART is enabled — plug in a class-compliant USB MIDI interface. On the Pisound
+variant its DIN pair comes along for free, because the `snd-pisound` driver
+presents it as an ordinary rawmidi device like any other.
+
+The chain from a socket to a plugin is:
+
+```
+USB MIDI device
+  -> snd-usb-audio            rawmidi device, /dev/snd/midiC*D*
+  -> snd-seq-midi             a sequencer client per rawmidi device
+  -> jackd ... -X seq         mirrors sequencer ports into the JACK graph
+     (the ALSA seq bridge)        as system:midi_capture_N / system:midi_playback_N
+  -> mod-host:midi_in         auto-connected, by port flags, not by name
+  -> the plugin               MIDI events, and tempo
+```
+
+**Three pieces had to be added to make that chain exist**, and all three are the
+kind of thing that looks optional until nothing works:
+
+1. `CONFIG_SND_SEQUENCER=y` in `kernel.fragment.in`. This used to read
+   `CONFIG_SND_SEQ=m`, which is not a symbol in this kernel and did nothing —
+   the same phantom-symbol mistake documented for `CONFIG_SND_SOC_PISOUND`. It
+   is `=y` for the usual reason: devtmpfs only, nothing autoloads.
+   `SND_SEQ_MIDI`, the bridge that actually gives a rawmidi device a sequencer
+   client, is `def_tristate SND_RAWMIDI` and follows on its own.
+
+2. `-X seq` on the `jackd` command line in `S60jackd`, **at the end of the line,
+   after `-d alsa` and its arguments.** Under jack2 `-X` means two different
+   things depending on where it sits: before the backend it loads an *internal
+   client* by name, and as a backend parameter
+   (`linux/alsa/JackAlsaDriver.cpp`, `case 'X'`) it selects the MIDI bridge.
+   Put it in the wrong place and jackd starts cleanly, audio works, and there
+   are no MIDI ports and not one word in the log about why. Check with
+   `jack_lsp | grep midi` after any change, never by ear.
+
+   This was `-X alsa_midi` *before* `-d` under jack1, where `-X` registered a
+   slave driver by name — see the history of this branch if you are comparing
+   against the jack1 tree.
+
+3. One patch to jack2, in `board/looppad_jack/patches/jack2/`: the MIDI-device
+   ignore list described under "Who owns the Launchpad" below.
+
+**jack2 needs far less patching here than jack1 did, and it is worth recording
+why, because two of the three jack1 patches are gone rather than forgotten.**
+
+- *Port naming.* mod-ui filters its MIDI device list with
+  `name.startswith("system:midi_")` and takes the display name from the alias.
+  jack1's bridge did not produce those names — the code was present in
+  `jackd/engine.c` but wrapped in `#if 0 // do not do this for MIDI`, and even
+  enabled it only matched the *master* backend (`alsa_pcm`) while hardware MIDI
+  came from the `alsa_midi` **slave** driver, so the branch was unreachable. It
+  needed a patch to turn on and a second fix to make reachable. jack2 does the
+  whole thing itself: `linux/alsa/alsa_seqmidi.c` `port_create()` builds
+  `"system:midi_capture_%d"` / `"system:midi_playback_%d"` directly and hangs
+  the ALSA client name on as an alias. **Patch retired, nothing to carry.**
+
+- *RT priority for the sequencer threads.* jack1's bridge ran its input and
+  output threads from a plain `pthread_create(..., NULL, ...)` — SCHED_OTHER
+  feeding a SCHED_FIFO graph — and the input thread timestamps each event
+  against `jack_frame_time()` as it reads it, so scheduling delay was written
+  into the timestamp and could not be recovered downstream. That needed a patch.
+  jack2 has no such threads: `alsa_seqmidi_read()`/`write()` are called straight
+  out of `alsa_driver_read()`/`write()` (`linux/alsa/alsa_driver.c:1658`), i.e.
+  **on the driver's own RT thread**. The only extra thread is `port_thread`,
+  which does port add/remove housekeeping and correctly does not want RT.
+  **Patch retired — the problem does not exist in this architecture.**
+
+- *The ignore list* is the one that had to be re-ported rather than dropped, and
+  it is a re-port and not a copy: jack1's version patched `a2j_port_create()` in
+  the a2j-derived `drivers/alsa_midi/port.c`, and jack2 has no such driver. See
+  the patch header for the details.
+
+**The aliases are jack2's native format, and mod-ui was written for exactly
+that.** `alsa_seqmidi.c` sets two aliases per port, the first being
+`alsa_pcm:<ALSA client name>/midi_capture_N`. That is precisely the shape mod-ui
+parses — `midi_port_alias_to_name()` in `mod/host.py` splits on `:` and then
+replaces `/midi_capture_` / `/midi_playback_`, and the Midi-Through filter in
+`utils/utils_jack.cpp` matches the literal prefix `alsa_pcm:Midi-Through/`. Under
+jack1 the local patch had to *synthesise* that format for mod-ui's benefit;
+here it is what the server produces anyway. The jack1 note about stripping an
+`(in)`/`(out)` suffix from the alias is gone with it: that suffix existed only
+because jack1's bridge put both directions of a device on one client and needed
+unique port names. jack2 names them `system:midi_capture_N` and
+`system:midi_playback_N`, which cannot collide, so there is no suffix to strip.
+
+#### Upgrading a jack1 device: MIDI needs rewiring once
+
+This is the one part of a jack1 → jack2 upgrade that is not transparent, and it
+is worth knowing before you flip the slot. `/data` is preserved, plugins and
+audio wiring come across untouched, but **saved pedalboards lose some of their
+MIDI device bindings**, for two independent reasons.
+
+*Names change.* mod-ui re-attaches a pedalboard's MIDI devices by matching the
+name it derives from the port alias against the name stored in the bundle
+(`mod/host.py`, `if name not in mappedOldMidiIns.values(): continue`). jack1
+derived that name from the ALSA **port** name; jack2 derives it from the ALSA
+**client** name plus a port index. They agree only when the ALSA port is already
+called `<client> MIDI <n>`. Measured on `modpad`:
+
+| stored by jack1 | derived under jack2 | |
+|---|---|---|
+| `Morningstar MC6MK2 MIDI 1`–`4` | `Morningstar MC6MK2 MIDI 1`–`4` | matches |
+| `SINCO SMC Mixer Private` | `SINCO MIDI 1` | differs |
+| `SINCO SMC Mixer Master` | `SINCO MIDI 2` | differs |
+| `Virtual Raw MIDI 3 0 VirMIDI 3 0` | `Virtual Raw MIDI 3 0 MIDI 1` | differs |
+
+*Numbering changes too.* The `system:midi_capture_N` indices are assigned in
+discovery order, and that order is not the same:
+
+| | jack1 | jack2 |
+|---|---|---|
+| `midi_capture_2,3` | SINCO ×2 | Morningstar MC6MK2 1–2 |
+| `midi_capture_4`–`7` | Morningstar ×4 | MC6MK2 3–4, then SINCO ×2 |
+| `midi_capture_8` | VirMIDI | VirMIDI |
+
+So a device whose name still matches is remapped correctly by mod-ui — that
+matching exists precisely because "MIDI devices might change port names at any
+time" — and a device whose name changed has to be reselected and the pedalboard
+re-saved. Check `midi_capture_8` in particular if you use the VirMIDI loopback:
+that is padd's route for pad presses no plugin has claimed.
+
+**A jack2 quirk that looks like a bug and is not.** The alias on a *capture*
+port reads `midi_playback_`:
+
+```
+system:midi_capture_2
+   alsa_pcm:Morningstar-MC6MK2/midi_playback_1
+```
+
+`midi_port_alias_to_name()` rewrites `/midi_capture_` and `/midi_playback_` to
+the same ` MIDI `, so the derived name is identical either way and nothing
+downstream can tell. Do not "fix" it.
+
+**One list gets shorter, correctly.** `Midi Through` was visible as a capture
+device under jack1, because its alias `alsa_midi:Midi Through Port-0` never
+matched the `alsa_pcm:Midi-Through/` prefix that `utils_jack.cpp` filters on.
+jack2 replaces the space with `-` when sanitising, producing
+`alsa_pcm:Midi-Through/midi_playback_1`, which matches — so it is now hidden.
+
+#### Who owns the Launchpad
+
+A Launchpad is either a control surface or a MIDI device, **never both**, and
+which one is `/data/config/launchpad_enabled` (the checkbox in Settings →
+Advanced → Control Surfaces).
+
+Exclusive rawmidi access does not decide this on its own. Whoever opens the
+device first wins and the loser fails, so the answer would depend on ordering:
+`S59padd` beats `S60jackd` at boot, but a Launchpad plugged in later is a genuine
+race between `padd`'s inotify watch on `/dev/snd` and the sequencer announcement
+that drives jack's bridge. If jack wins that race, `padd`'s open returns `EBUSY`
+and **the grid silently stops working** — with no error anyone would look for.
+
+So the exclusion is stated rather than raced for. `padd` writes
+`/run/looppad-midi-ignore` at startup and whenever the setting changes; the
+patched `alsa_seqmidi` bridge reads it before registering a port and skips any
+device whose ALSA sequencer client name matches. One substring per line,
+case-insensitive, `#` comments allowed; a missing file excludes nothing. The
+match string lives in **one** place, `LP_DEVICE_MATCH` in `lp_midi.h`, shared
+with the `/proc/asound/cards` scan, so the two cannot drift apart and leave the
+device claimed by both or by neither.
+
+Set `JACK_MIDI_IGNORE_FILE` to test this without the hardware.
+
+This is also what keeps the Launchpad away from `mod-midi-merger`, which
+otherwise attaches itself to every MIDI capture port it can see. A port that is
+never registered cannot be grabbed, so the merger needs no rule about the
+Launchpad — and must not have one, or it would also exclude the device when
+`launchpad_enabled=0`, which is exactly when it *should* be aggregated like any
+other controller. See "All MIDI In" below.
+
+**Toggling the setting needs a reboot to change the MIDI role.** `padd` restarts
+itself and mod-ui, which is enough for the button list, but jackd decides who
+owns a MIDI device when it registers the port — which for an already-attached
+device happened at startup. Restarting jackd instead would tear down every plugin
+and connection in the pedalboard, which is more than a settings toggle should do
+to someone who is playing. The settings page says so.
+
+#### Clock in
+
+Tempo comes from MIDI beat clock on that same input. Turn it on in the web UI's
+transport box: **Sync Mode → MIDI**. It is stored in the user profile
+(`transportSource`) and survives a reboot.
+
+None of that machinery is ours. mod-host reads `0xF8` ticks in its global process
+callback, filters the jitter, clamps to 20–280 BPM, and honours `0xFA`/`0xFB`
+(start/continue) and `0xFC` (stop) — all verified on hardware; `0xFC` puts JACK's
+transport back to `Stopped` at frame 0. One upstream wrinkle: a MIDI Stop changes
+the transport but does **not** reliably produce a `transport` message on
+mod-host's feedback socket, so a UI indicator watching that socket can show
+"rolling" after an external stop. Nothing audible depends on it — plugins read
+the transport from JACK, which is correct. It is also JACK timebase master, so tempo
+reaches plugins three ways: a `time:Position` atom on any event-in port that
+declares `lv2:supportsEvent time:Position`, the designated control ports
+`time:beatsPerBar`/`beatsPerMinute`/`speed` written every cycle, and — for
+plugins that ask for it with `mod:rawMIDIClockAccess` — the raw bytes. A plugin
+with none of those cannot see the tempo, and that is a property of the plugin.
+
+Ticks spaced more than 200 ms apart (below ~12.5 BPM) reset the filter by design.
+Song Position Pointer (`0xF2`) is not handled; upstream has it as a TODO.
+
+MIDI clock **out** is not wired up. It is not a mod-host feature at all — it is
+the `urn:mod:mclk` LV2 plugin loaded as instance 9993, which is not built here,
+and mod-ui only exposes it from the HMI menu path rather than the web UI.
+
+#### Program Change
+
+Upstream gives Program Change two uses, both global, both selected by MIDI
+channel in the user profile: load pedalboard *n* of the current bank
+(`midiChannelForPedalboardsNavigation`) and load snapshot *n*
+(`midiChannelForSnapshotsNavigation`). **Both default to off**, and mod-host
+discards a `0xC0` on any channel that is not enabled — `g_monitored_midi_programs`,
+set from `monitor_midi_program`. There is no web-UI control for either: upstream
+sets them from the HMI menu, which `padd` does not expose, so the only way in is
+to stop mod-ui, edit `/data/mod/data/profile5.json`, and start it again. Do not
+give the two settings the same channel — `host.py` tests the pedalboard channel
+first with `if`/`elif`, so snapshots would never fire.
+
+**A Program Change can also be MIDI-learnt onto a control**, which upstream does
+not do; see
+`patches/mod-host/0008-effects-let-a-Program-Change-drive-an-addressing.patch`
+and `package/mod-ui/0007-midi-program-change-as-an-addressing.patch`. It enters
+the ordinary assignment table as the pseudo-controller
+`MIDI_PROGRAM_AS_CC_BASE + program`, exactly as upstream already puts pitchbend
+in there as controller 131, and shows up as `MIDI Ch.<n> PC#<program>`.
+
+Three consequences worth knowing:
+
+- **A bound program does not navigate.** Navigation is what an *unbound* Program
+  Change means: the lookup runs first and the navigation event is queued only if
+  nothing matched. That is what lets one channel carry both — the programs bound
+  to controls fire those controls, every other program still selects a snapshot.
+  It also means a bound program works with navigation switched off, which is the
+  default.
+
+- **A Program Change carries no value**, so it only binds to a control that does
+  not need one. A trigger fires — and unlike a CC there is no release message to
+  fire it a second time, which is the whole reason to prefer it for a footswitch.
+  A toggle and plugin bypass *flip*, because a fixed value would otherwise mean
+  "always on" and the switch could never turn anything off. A continuous control
+  has nothing to take from it: mod-host refuses the assignment at learn time, so
+  pressing the switch on a knob leaves MIDI learn armed rather than creating a
+  binding that does nothing.
+
+- **Such a pedalboard is not portable to stock MOD software.** `utils_lilv.cpp`
+  rejects any `midi:controllerNumber` at or above `MAX_MIDI_BINDING_CONTROL` when
+  it loads a pedalboard, and upstream's bound is 255 - so a program change reads
+  as a controller number that cannot exist and the binding is dropped. That gate
+  is also why this did not work here at first: the binding saved correctly and
+  vanished on every load, needing a re-learn after each restart. Pitchbend's 131
+  passes the bound at either value, which is why pitchbend never showed it.
+
+#### One thing that cannot work in this image
+
+Worth knowing before spending an afternoon on it:
+
+- **Ableton Link.** `mod-host` needs `hylia` to have been available at build
+  time; there is no such package here, so `transport_sync link` returns
+  `ERR_ABLETON_LINK_UNAVAILABLE` (-402). mod-ui does not check that reply — it
+  stores the choice and lights the widget regardless — so the failure is
+  completely silent. The menu entry is removed by
+  `package/mod-ui/0004-transport-drop-the-unavailable-ableton-link-mode.patch`.
+
+Aggregated MIDI used to be the second entry. It works now — see below.
+
+### All MIDI In, and why this box has no per-device MIDI ports
+
+**Aggregated MIDI is the only mode here.** There is one `All MIDI In` and one
+`All MIDI Out`, every MIDI source is merged into the first, and a pedalboard
+connects a plugin to that rather than to a device.
+
+This is not a preference. Separated mode — upstream's default, and what this
+image ran until the `mod-midi-merger` package was added — stores each connection
+against a device *name*, and loses them:
+
+- `Addressings.load()` drops any addressing whose actuator is missing, and the
+  next save makes that permanent. Same shape of bug, keyed on device name
+  instead of actuator uri, applies to the MIDI ports.
+- `mod/host.py`'s `load()` registers a live MIDI input **only if its name is
+  already in the bundle**. So a controller that is new to the pedalboard cannot
+  be added by connecting it and saving: the load that precedes the save has
+  already dropped it. That is a closed loop, and it is why a re-made connection
+  kept vanishing on every restart no matter how often it was saved.
+- Devices that are absent at load time come back as dead references. One
+  pedalboard here carried `SINCO MIDI 2` and four Morningstar ports that could
+  never match again.
+
+None of that survives contact with a stage, where controllers are plugged and
+unplugged between songs and nobody has a laptop. Aggregated mode has no
+per-device state to lose: the merger attaches itself to any MIDI capture port
+that appears, so one `All MIDI In` keeps working while the device set changes
+underneath it. The dedicated LP1 software on this same hardware has always
+worked this way.
+
+**Getting into the mode at boot.** The merger and broadcaster are JACK internal
+clients, and upstream loads them only when mod-ui asks for a mode change — so a
+fresh boot always probes for them, finds nothing, and comes up separated.
+`patches/mod-host/0010-effects-load-the-aggregated-midi-clients-at-startup.patch`
+loads them before the probe. That also avoids a race worth knowing about:
+`load()` is a plain function, not a coroutine, so it queues `feature_enable
+aggregated-midi` and then immediately acts as though it had been answered. If
+the mode never has to change at boot, the race is never entered.
+
+`package/mod-ui/0005-host-aggregated-midi-is-the-only-mode.patch` then stops
+anything switching back — a pedalboard's stored `midi_separated_mode` is ignored
+rather than adopted, because otherwise loading an old bundle unloads the merger
+and leaves every hotplugged controller unrouted. Per-device arcs left in old
+bundles are dropped on load rather than resurrected as raw hardware connections.
+It replaces an earlier patch that clamped the mode *off*, which was right while
+the merger could not exist.
+
+**What the merger attaches to, and what it must not.** Upstream's own rules are
+looser than its README claims — there is no `effect_` test in the code, and the
+Midi Through exclusion exists only in the startup sweep, so anything registering
+later was wired in unfiltered. `package/mod-midi-merger/0002-*.patch` applies the
+same predicate to both paths, and adds one exclusion of its own:
+
+| device | merger reads it | broadcaster writes it |
+|---|---|---|
+| pisound DIN, USB controllers | yes | yes |
+| Midi Through | no | no |
+| VirMIDI (`Virtual Raw MIDI 3-0`) | **yes** | **no** |
+| Launchpad, while padd owns it | never registers as a JACK port at all | — |
+| a device listed in `/etc/looppad-midi-owned` (the APC) | yes | **no** |
+
+VirMIDI is asymmetric on purpose. padd writes unclaimed pad presses into it and
+the merger reads them out — that is how a button no plugin has addressed reaches
+the graph. Writing to its other side would close a ring, since virmidi is a
+loopback: `broadcaster -> virmidi -> merger -> ... -> broadcaster`, with nothing
+in either client that dedupes or counts hops.
+
+**The Launchpad needs no special case.** It is already excluded by the mechanism
+described under "Who owns the Launchpad": while `padd` owns it, the patched
+`alsa_seqmidi` bridge never registers a JACK port for it, so there is nothing
+for the merger to find. Adding a name test to the merger would be worse than
+useless — it would also exclude the device in the `launchpad_enabled=0` case,
+where it is *meant* to be an ordinary MIDI controller.
+
+**What this costs.** A pedalboard saved in separated mode no longer round-trips:
+its per-device arcs are dropped, and re-saving writes the aggregated form. Serial
+MIDI is not advertised in aggregated mode either (`websocket_opened` skips
+`serial_midi_in`/`out`), which is irrelevant here — nothing on this device uses
+ttymidi.
+
+### Addressing one device anyway: `midi_out_<tag>`
+
+Aggregated mode's one real gap is that a plugin cannot say *which* device a
+stream is for. The only MIDI destination a pedalboard can draw a cable to is
+`All MIDI Out`, and that is `mod-midi-broadcaster`, which fans its input out to
+every physical MIDI input on the box. For a plugin driving one control surface
+that is wrong twice over.
+
+**A plugin MIDI output port whose symbol is `midi_out_<tag>` is connected
+straight to the one hardware playback port whose JACK alias carries `<tag>`, and
+to nothing else.** `midi_out_apc` finds `alsa_pcm:APC-mini-mk2/midi_capture_1`.
+`patches/mod-host/0011-effects-let-a-plugin-address-one-midi-device-by-name.patch`
+does the connecting, at instantiation and again whenever the device hotplugs.
+
+Three details are load-bearing:
+
+- **The alias, never the name.** A seq-bridge port is `system:midi_playback_N`
+  with `N` assigned in registration order. Replug the APC and it comes back as a
+  different `N` — observed going 12/13 → 14/15 across one unbind/bind. The alias
+  is the only stable handle.
+- **The first match only.** A USB MIDI device usually exposes several cables on
+  one endpoint; the APC mini mk2 has `Control` and `Notes`. `pusalp1` opens the
+  first subdevice whose name contains `APC` and writes only there, and this is
+  that behaviour expressed as a JACK connection.
+- **The hotplug scan has to retry.** jack2's bridge calls
+  `jack_port_register()` and only *then* `jack_port_set_alias()`
+  (`alsa_seqmidi.c:639`, `:644`), and the registration notification comes out of
+  the register — so at the moment mod-host is told about the port, the alias it
+  matches on does not exist yet. A single scan reliably finds nothing. Caught by
+  USB-resetting the APC: its ports came straight back with correct aliases and
+  the grid stayed dark. The retry is bounded at 500 ms and stops as soon as every
+  targeted port has found its hardware, which is normally the first pass.
+- **The broadcaster has to be told to stay off.** It cannot see plugin port
+  symbols, so it reads `/etc/looppad-midi-owned` instead — same format as
+  `/run/looppad-midi-ignore`, one case-insensitive substring per line, matched
+  against the port's first alias.
+  (`package/mod-midi-merger/0004-broadcaster-keep-off-devices-a-plugin-already-owns.patch`.)
+  Only the broadcaster: a device driven by a plugin still has buttons the graph
+  wants to hear about, so the merger keeps reading it.
+
+**What went wrong before this existed.** `lv2lp1` drives an APC mini mk2 from
+`midi_out_apc`, cabled to `All MIDI Out` for want of anything better. Its LED
+stream therefore went to nine hardware ports: four Morningstar MC6MK2 DIN outs
+at 31.25 kbaud, three SINCO ports, and **both** APC cables. The two APC output
+substreams showed `Tx` counters 121 bytes apart, so the device was parsing the
+whole stream — and a repeated SysEx identity request — twice.
+
+After some hours the APC stopped draining its USB bulk OUT endpoint altogether:
+
+```
+/proc/asound/card1/midi0
+  Output 0   Tx bytes 809001   Buffer size 4096   Avail 0
+  Output 1   Tx bytes 808880   Buffer size 4096   Avail 0
+```
+
+`Avail 0` is a completely full 4 KB rawmidi buffer, and `Tx` did not move across
+repeated samples. **No USB error was logged at all** — no stall, no reset, no
+disconnect — which is the device NAKing forever, i.e. its firmware hung. Only a
+replug cleared it. Not autosuspend (`power/control: on`), not power (the hub is
+self-powered, `get_throttled 0x0`), and not the bus (the Morningstar on the same
+hub kept draining).
+
+The DIN outs were the other half of it. jack2's `-X seq` bridge uses **one** ALSA
+sequencer client for every destination (`alsa_seqmidi.c:277-310`), never calls
+`snd_seq_set_client_pool_output`, and discards the return value of both
+`snd_seq_event_output` (`:1039`) and `snd_seq_drain_output` (`:1059`). A ~72-note
+grid refresh × 9 destinations needs 648 cells in one period against the default
+500-cell pool, so it was exhausted on every burst — `peak cells in use 500`,
+`alloc failures 5588` — and the drops land on every device, not just the slow
+ones. A wedged destination also head-of-line-blocks the shared client.
+
+After the change, with the APC idle: `card1` cable 0 climbing, cable 1 frozen,
+and the Morningstar's `Tx` frozen with it.
+
+### When a USB MIDI device wedges anyway
+
+The trigger above is inference, not proof, so `S70midiwatch` runs
+`/usr/bin/midi-usb-watchdog` as a safety net under it. Every 5 s it reads
+`/proc/asound/card*/midi*`; an **Output** substream that is open, reports
+`Avail 0`, and whose `Tx bytes` has not advanced for 30 s is wedged. Both halves
+are needed — `Avail 0` alone is a normal instant inside a burst, a frozen `Tx`
+alone is just an idle device — and Input substreams are ignored because their
+`Avail` is 0 whenever there is nothing to read, which is nearly always.
+
+It then does in software exactly what the user was doing by hand:
+
+```sh
+echo 1-1.1 > /sys/bus/usb/drivers/usb/unbind
+echo 1-1.1 > /sys/bus/usb/drivers/usb/bind
+```
+
+The bus id comes from `/sys/class/sound/cardN/device`, walked up to the parent
+carrying `idVendor`. Verified on the wedged device before the script was
+written: `Avail` returned to 4096 and `Tx` started climbing, and the seq bridge
+handled the port delete/create pair on its own.
+
+**A line in `/data/midiwatch.log` means the inference above was wrong.** The log
+is on `/data` because `/var/log` is tmpfs, and each reset is preceded by a
+snapshot of the substream stats, the sequencer output pools, `jack_lsp -c` and
+the dmesg tail — because by then the kernel ring buffer has usually been
+destroyed by the overrun flood. That is also why `cmdline.txt` now carries
+`log_buf_len=1M`: 1977 lines of `ALSA: seq_midi: MIDI output buffer overrun` had
+pushed out every other message, including the history of how the wedge started.
 
 ### Everything writable lives on /data
 
@@ -546,17 +1036,42 @@ them in the browser twice.
 | Source | Plugins | With a MOD UI |
 |---|---|---|
 | mod-distortion + mod-utilities | 13 | 13 |
-| mda-lv2 (MOD fork) | 36 | 18 |
-| swh-lv2 (MOD fork) | 106 | 9 |
+| mda-lv2 (MOD fork) | 36 | 36 |
+| swh-lv2 (MOD fork) | 106 | 11 |
+| DPF-Plugins (DISTRHO) | 13 | 5 |
 | davemollen (`plugins/`) | 20 | 20 |
-| **total listed by mod-ui** | **176** | **60** |
+| eg-amp (Buildroot's lv2 package) | 1 | 0 |
+| **total in the image** | **189** | **85** |
+
+The other 104 get a basic UI from `tools/modplugins/basic-modgui/`, so no plugin
+in the image shows mod-ui's NO INTERFACE AVAILABLE pedal. `apply.py` there draws
+each plugin's controls as knobs, switches and menus from what `spec.json` says;
+edit that file to change a title, a colour or the layout, then run `render.py`
+to retake the browser pictures. `post-build.sh` runs `apply.py` over the image,
+and it leaves alone any bundle that has a UI of its own.
+
+DPF-Plugins is the exception to the modgui rule above. Only Kars, MVerb, Nekobi
+and PingPongPan have pedal art upstream; eight of the other nine use a basic UI.
+They are shipped anyway because they cost 2.9 MiB and nothing else —
+one vendored source tree with no dependencies, and MOD's TTL and presets for all
+thirteen are already in the `mod-lv2-data` tarball `build-plugins.sh` downloads
+for mda.
+
+MaPitchshift is the fifth, with a full pedal UI written here in MOD's style:
+`tools/modplugins/modgui/MaPitchshift.lv2/` holds the `modgui.ttl`, icon template
+and stylesheet, and `build-dpf.sh` overlays them onto the staged bundle. Only
+text is tracked — the pedal body and knob film strip are copied at build time out
+of the `MVerb.lv2` bundle in the same tarball (`art.list` says which), and
+`make-modgui-art.py` composites the browser screenshot and thumbnail from them,
+so no MOD artwork lands in git. Point a directory named after any other bundle at
+`tools/modplugins/modgui/` and it gets the same treatment.
 
 The last row is the odd one out: it is Rust, not C/C++, so it lives in its own
 top-level `plugins/` tree that pins each repo to a commit and bootstraps its own
 toolchain rather than sharing `tools/modplugins/`. See
 [`../plugins/README.md`](../plugins/README.md).
 
-**They ship in the rootfs, not on `/data`.** 162 bundles cost 63 MiB, which fits
+**They ship in the rootfs, not on `/data`.** 175 bundles cost 66 MiB, which fits
 the 512 MiB slot with ~200 MiB to spare, and buys three things `/data` could not:
 the plugin set moves atomically with an A/B upgrade, it cannot be half-deleted by
 a full data partition, and `restore-data.sh` from an old backup cannot silently
@@ -570,14 +1085,42 @@ an effect, and the collections were only ever pushed to devices over SSH.
 **`BR2_PACKAGE_MDA_LV2` and `BR2_PACKAGE_SWH_LV2` must stay off.** The
 Buildroot packages carry the *same URIs* as the MOD forks, so enabling either
 one puts every affected plugin in the browser twice — once with a real pedal UI
-and once generic. The image ships 188 LV2 bundles: 25 spec bundles, `eg-amp`,
-and the 162 cross-built effects.
+and once generic. The image ships 201 LV2 bundles: 25 spec bundles, `eg-amp`,
+and the 175 cross-built effects. DPF-Plugins needs no such switch — Buildroot has
+no package for it, and its `http://distrho.sf.net/plugins/*` URIs collide with
+nothing already in the image.
 
 The same duplication bites when upgrading a device that predates this layout and
 still has the collections on `/data`. Clear `/data/mod/lv2` after upgrading, or
 every plugin appears twice.
 
-Two non-obvious points, both documented at length in `tools/modplugins/`:
+### `lv2lp1`: shipped in the image, installed on `/data`
+
+`lv2lp1` goes the other way: it belongs in `/data/mod/lv2`, where it can be
+updated between images. `post-build.sh` copies it from `prebuilt/lv2lp1.lv2` to
+`/usr/share/looppad/data-lv2/`, which is **not** in `LV2_PATH`, so it is not
+listed twice. It skips a bundle with an `.so` that is not aarch64. Other pedals
+are not bundled: users install them from the Pedal Collection.
+
+`S64datalv2` copies it into `/data/mod/lv2` on the first boot of each new
+image, before `S65modhost` starts. So every upgrade path delivers it — USB
+stick, `upgrade-over-ssh.sh`, `upgrade-sdcard.sh`, a fresh flash — with nothing
+in the upgraders themselves. The details:
+
+- `data-lv2/.stamp` is a hash of the set, then the bundle names. A copy in
+  `/data/mod/lv2/.looppad-data-lv2` says what was installed last; the same hash
+  means nothing is done, so a bundle you deploy by hand survives reboots until
+  the next image.
+- A shipped bundle replaces its namesake whole. Nothing else in
+  `/data/mod/lv2` is touched: mod-ui keeps user presets there as bundles, and
+  pedals that an earlier image shipped stay, because pedalboards use them.
+- Bundles are copied to `/data/mod/.data-lv2-work` and renamed into place, so a
+  power cut never leaves lilv a half-copied bundle; the stamp is written only
+  after a complete install, so a failed one is retried on the next boot.
+- `restore-data.sh` from an old backup brings back the old stamp, so the next
+  boot reinstalls the image's set.
+
+Three non-obvious points, all documented at length in `tools/modplugins/`:
 
 - The mda URI is a **compile-time define**. Grafting MOD's metadata onto
   drobilla's binaries fails twice over (wrong URI, then NaN output). Build
@@ -586,6 +1129,12 @@ Two non-obvious points, both documented at length in `tools/modplugins/`:
   with mechanically derived filenames, but only 9 bundles actually ship assets.
   `build-swh.sh` strips the 84 phantom declarations. Do not trust a count of
   "bundles declaring modgui" as a count of working UIs.
+- DPF **generates no TTL when cross-compiling** — its generator has to execute
+  the target binary, and we give it no `EXE_WRAPPER`, so the build emits a
+  bundle holding nothing but the `.so`. Every scrap of DPF metadata therefore
+  comes from `mod-lv2-data`, which is why `build-dpf.sh` pins DPF-Plugins to the
+  exact commit `mod-plugin-builder` pins rather than tracking master. Bump the
+  two together or not at all.
 
 ### mod-host and lv2chain cannot both run
 
@@ -744,14 +1293,71 @@ analysis and the evidence are in `debug/README.md`.
 
 ## JACK
 
-`S60jackd` starts `jackd -R -P70 -d alsa -d plughw:CARD=<id> -r 48000 -p 64 -n 3 -s`,
+`S60jackd` starts
+`jackd -R -P70 -S -d alsa -d plughw:CARD=<id> -r 48000 -p 64 -n 3 -X seq`,
 where the id is whichever card registered (`LooperlativeLP1` or `pisound`).
 Tune `PERIOD`/`NPERIODS` in the script toward the xrun floor for your chain.
+No `-s` (soft mode): it hid xruns and left playback slipped behind the DMA,
+heard as distortion; and the audio DMA interrupt threads are raised to
+SCHED_FIFO 80, above the rest of core 0. Both are explained in `S60jackd`.
+
+`-X seq` loads the ALSA sequencer bridge, and it must come **after** the backend
+arguments — before `-d` it means "load an internal client" instead and MIDI
+silently does not appear. See [MIDI](#midi).
+
+`-S` is synchronous mode, and it is not optional. jack2 defaults to asynchronous,
+which hands the driver the *previous* cycle's output and so adds one whole extra
+period (1.33 ms here) of output latency. jack1 had no such mode and was always
+synchronous, so without `-S` this image would quietly have worse latency than the
+jack1 one it replaces.
 
 ```sh
 /etc/init.d/S60jackd status
 ps ax | grep jackd
 ```
+
+### Verified on hardware, and what the cores actually do
+
+Measured on `modpad` (Pi 4, CS4270, 48 kHz / 64 frames / 3 periods) after
+upgrading a running jack1 device to slot B:
+
+- `jackdmp 1.9.22` up, `mod-host` up, a 12-plugin pedalboard loaded, **0 xruns**.
+- `system:capture_1/2` and `system:playback_1/2` are named exactly as under
+  jack1, so a pedalboard's audio wiring carries across untouched.
+
+The plugins run on all four cores. This is per-thread data out of
+`/proc/<mod-host>/task/*/{comm,stat}`, readable only because of
+`patches/mod-host/0007-effects-name-the-per-plugin-JACK-threads.patch` —
+utime+stime in ticks, and the CPU the thread last ran on:
+
+| thread | ticks | cpu |   | thread | ticks | cpu |
+|---|---|---|---|---|---|---|
+| `eff_2`  | 2584 | 0 | | `eff_4`  | 152 | 2 |
+| `eff_1`  |  300 | 2 | | `eff_12` | 109 | 3 |
+| `eff_10` |  234 | 2 | | `eff_20` | 109 | 1 |
+| `eff_3`  |  198 | 0 | | `eff_17` |  98 | 2 |
+| `eff_21` |  146 | 0 | | `eff_14` |  91 | 3 |
+
+Under jack1 every one of these ran in sequence on whichever single core the
+chain happened to land on.
+
+**The same table is in the web UI**, without the `eff_<n>` decoder ring: click
+the CPU or RAM bar at the bottom of `http://<device>:8888/` for a top-like list
+of the pedals with their CPU cost and last-run core, refreshed once a second.
+`eff_<n>` alone cannot say *which* pedal it is — the instance number is handed
+out by mod-ui's `InstanceIdMapper`, so only mod-ui can join it to a plugin name.
+See `package/mod-ui/0008-procstats-per-pedal-cpu-window.patch`; note it folds
+each pedal's two threads (the RT process thread and libjack's idle notification
+thread, both named `eff_<n>`) into one row, which the raw table above does not.
+There is no per-pedal memory figure and there cannot be one — every plugin lives
+inside the single `mod-host` process, so there is one RSS.
+
+**The looper is not the expensive plugin, which is the opposite of what was
+assumed going in.** `effect_1` is `lv2lp1` — 13 ports, and it costs 300 ticks.
+`effect_2`, the stereo effect feeding it, costs 2584. The load is in the plugin
+chain, which is exactly the part jack2 can spread; the one plugin that provably
+cannot be split (see the note in the top-level README) turns out not to be the
+one that needs it.
 
 ### The device is `plughw`, and that is a fix — do not "correct" it
 
@@ -783,7 +1389,9 @@ have not been measured. Regression check:
 # 'in peak' must read ~0.0001. If it reads 0.0078, the bug is back.
 ```
 
-Buildroot's `jack1` package installs only the `jackd` daemon, but
+Buildroot's `jack2` package installs the `jackd` daemon (only with
+`BR2_PACKAGE_JACK2_LEGACY=y` — without it you get `jackdbus` and nothing to
+start), but
 `jack-example-tools` is enabled, so `jack_lsp`, `jack_connect`, `jack_disconnect`
 and `jack_wait` **are** available on the device. `jack_wait` is what `S65modhost`
 uses to tell when jackd is genuinely accepting clients.
@@ -999,7 +1607,7 @@ recordings under `/data`.
 ## Rebuilding after changes
 
 ```sh
-cd ~/Sources/LoopPad_Jack/Buildroot/build/buildroot
+cd LoopPad_Unified/Buildroot/build/buildroot
 # defconfig changed (added/removed packages):
 make O=../output BR2_EXTERNAL=../.. looppad_jack_defconfig && make O=../output
 # kernel fragment changed:

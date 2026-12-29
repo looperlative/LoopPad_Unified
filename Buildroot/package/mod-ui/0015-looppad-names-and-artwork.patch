@@ -1,0 +1,237 @@
+Use LoopPad and Looperlative names and artwork in the pages
+
+The product is a LoopPad: titles, the settings page and its messages say so, and
+the header symbol, browser tab icon, loading screen and background logo are
+Looperlative's. The images are in art/, added by mod-ui.mk, because a patch
+cannot carry them.
+
+The buffer size text gave MOD's default of 128 frames; it is 64 here.
+
+NOT TOUCHED: copyright and license notices, the names on MOD's own pedals, and
+the text of features that are hidden (0014).
+
+--- a/html/index.html
++++ b/html/index.html
+@@ -4,24 +4,16 @@
+ <!-- HEAD -->
+ <head>
+ <meta charset="UTF-8">
+-<title>MOD</title>
++<title>LoopPad</title>
+ 
+-<link rel="apple-touch-icon" sizes="57x57" href="img/favicon/apple-icon-57x57.png">
+-<link rel="apple-touch-icon" sizes="60x60" href="img/favicon/apple-icon-60x60.png">
+-<link rel="apple-touch-icon" sizes="72x72" href="img/favicon/apple-icon-72x72.png">
+-<link rel="apple-touch-icon" sizes="76x76" href="img/favicon/apple-icon-76x76.png">
+-<link rel="apple-touch-icon" sizes="114x114" href="img/favicon/apple-icon-114x114.png">
+-<link rel="apple-touch-icon" sizes="120x120" href="img/favicon/apple-icon-120x120.png">
+-<link rel="apple-touch-icon" sizes="144x144" href="img/favicon/apple-icon-144x144.png">
+-<link rel="apple-touch-icon" sizes="152x152" href="img/favicon/apple-icon-152x152.png">
+-<link rel="apple-touch-icon" sizes="180x180" href="img/favicon/apple-icon-180x180.png">
+-<link rel="icon" type="image/png" sizes="192x192" href="img/favicon/android-icon-192x192.png">
+-<link rel="icon" type="image/png" sizes="32x32" href="img/favicon/favicon-32x32.png">
+-<link rel="icon" type="image/png" sizes="96x96" href="img/favicon/favicon-96x96.png">
+-<link rel="icon" type="image/png" sizes="16x16" href="img/favicon/favicon-16x16.png">
++<link rel="apple-touch-icon" sizes="180x180" href="img/favicon/looppad-icon-180.png">
++<link rel="icon" type="image/png" sizes="192x192" href="img/favicon/looppad-icon-192.png">
++<link rel="icon" type="image/png" sizes="96x96" href="img/favicon/looppad-icon-96.png">
++<link rel="icon" type="image/png" sizes="32x32" href="img/favicon/looppad-icon-32.png">
++<link rel="icon" type="image/png" sizes="16x16" href="img/favicon/looppad-icon-16.png">
+ <link rel="manifest" href="img/favicon/manifest.json">
+ <meta name="msapplication-TileColor" content="#111111">
+-<meta name="msapplication-TileImage" content="img/favicon/ms-icon-144x144.png">
++<meta name="msapplication-TileImage" content="img/favicon/looppad-icon-192.png">
+ <meta name="theme-color" content="#111111">
+ 
+ <link rel="stylesheet" type="text/css" href="css/fontello/css/fontello.css?v={{version}}"/>
+@@ -35,6 +27,20 @@
+ <link rel="stylesheet" type="text/css" href="js/lib/slick/slick-theme.css?v={{version}}"/>
+ 
+ <style type="text/css">
++    /* LoopPad artwork. Here and not in main.css, which is generated. The images
++       have names of their own because browsers keep images for a year. */
++    header#pedalboard-actions,
++    #bank-library header,
++    #cloud-plugins-library header,
++    #pedalboards-library header,
++    #file-manager-library header { background-image: url(img/looppad-header.png); }
++    .cloud-plugins,
++    #bank-library #bank-edit,
++    #file-manager-library,
++    #pedalboards-library .pedalboards { background-image: url(img/looppad-watermark.png); }
++</style>
++
++<style type="text/css">
+     /* STYLE FOR LOADING ANIMATION */
+     body.initialized #loading { display: none; }
+     .loadinganim { width:100px; height:100px; position:absolute; top:50%; left:50%; transform: translate(-50%, -50%); z-index:-1; }
+@@ -353,9 +359,12 @@
+         <path d="M 96.36444,37.57667 A 46,46 0 0 0 91.56922,25.99999" style="opacity:0.05;" />
+         <path style="opacity:0.02;" d="M 91.56922,25.99999 A 46,46 0 0 0 83.941126,16.05887" />
+     </g></g></g>
+-    <path d="m 62.633535,68.542327 c 0,1.710496 -1.158195,2.565444 -3.473354,2.565444 l -18.357511,0 c -2.316079,0 -3.473963,-0.854948 -3.473963,-2.565444 l 0,-14.449074 c 0,-1.710794 1.157884,-2.566342 3.473963,-2.566342 l 18.357511,0 c 2.315159,0 3.473354,0.855548 3.473354,2.566342 l 0,14.449074 z M 40.80267,47.421483 c -1.579268,0 -2.921041,0.164408 -4.026564,0.493548 -1.105488,0.328817 -2.006985,0.790084 -2.703814,1.381966 -0.698239,0.592804 -1.204412,1.296722 -1.520206,2.111777 -0.31597,0.815975 -0.473569,1.724806 -0.473569,2.724061 l 0,14.369611 c 0,0.973684 0.157599,1.875514 0.473569,2.70488 0.315794,0.828456 0.821967,1.539075 1.520206,2.131569 0.696829,0.591882 1.598326,1.053148 2.703814,1.381976 1.105523,0.328519 2.447296,0.492927 4.026564,0.492927 l 18.357511,0 c 1.578958,0 2.921053,-0.164408 4.026574,-0.492927 1.104602,-0.328828 2.006731,-0.790094 2.704272,-1.381976 0.696918,-0.592494 1.203557,-1.303113 1.519893,-2.131569 0.316038,-0.829366 0.473446,-1.731196 0.473446,-2.70488 l 0,-14.369611 c 0,-0.999255 -0.157408,-1.908086 -0.473446,-2.724061 -0.316336,-0.815055 -0.822975,-1.518973 -1.519893,-2.111777 -0.697541,-0.591882 -1.59967,-1.053149 -2.704272,-1.381966 -1.105521,-0.32914 -2.447616,-0.493548 -4.026574,-0.493548 l -18.357511,0 z m 7.510278,-23.988304 0,6.519841 c 1.416989,0.01 2.573652,1.171586 2.573652,2.590095 l 0,5.270923 c 0,1.42552 -1.166103,2.591315 -2.590393,2.591315 l -3.387187,0 c -1.42369,0 -2.590106,-1.165795 -2.590106,-2.591315 l 0,-5.270923 c 0,-1.418509 1.156365,-2.580354 2.572744,-2.590095 l 0,-6.519841 -2.091077,0 c -1.234608,0 -2.285016,0.128177 -3.149705,0.386061 -0.864687,0.256354 -1.569827,0.617144 -2.115127,1.08055 -0.54591,0.462785 -0.942323,1.019047 -1.189546,1.667563 -0.246924,0.648815 -0.370153,1.353654 -0.370153,2.115427 l 0,11.241826 c 0,0.781873 0.123229,1.492493 0.370153,2.130958 0.247223,0.638465 0.643636,1.188026 1.189546,1.651421 0.5453,0.463706 1.25044,0.824197 2.115127,1.08116 0.864689,0.257885 1.915097,0.386372 3.149705,0.386372 l 14.36108,0 c 1.235218,0 2.285626,-0.128487 3.150315,-0.386372 0.864688,-0.256963 1.569528,-0.617454 2.114827,-1.08116 0.5456,-0.463395 0.942322,-1.012956 1.189546,-1.651421 0.246924,-0.638465 0.37023,-1.349085 0.37023,-2.130958 l 0,-11.241826 c 0,-0.761773 -0.123306,-1.466612 -0.37023,-2.115427 -0.247224,-0.648516 -0.643946,-1.204778 -1.189546,-1.667563 -0.545299,-0.463406 -1.250139,-0.824196 -2.114827,-1.08055 -0.864689,-0.257884 -1.915097,-0.386061 -3.150315,-0.386061 l -8.848713,0 z m 11.656808,10.366465 c 0.747474,0 1.354577,0.607415 1.354577,1.354576 0,0.747772 -0.607103,1.354265 -1.354577,1.354265 -0.74837,0 -1.354265,-0.606493 -1.354265,-1.354265 0,-0.747161 0.605895,-1.354576 1.354265,-1.354576 M 50.000002,9.3491652 c 22.447098,0 40.650851,18.2040528 40.650851,40.6505408 0,22.447709 -18.203753,40.651128 -40.650851,40.651128 -22.447469,0 -40.6508553,-18.203419 -40.6508553,-40.651128 0,-22.446488 18.2033863,-40.6505408 40.6508553,-40.6505408 m 0,6.0619268 c 19.099182,0 34.588924,15.489421 34.588924,34.588614 0,19.100403 -15.489742,34.589834 -34.588924,34.589834 -19.100346,0 -34.589384,-15.489431 -34.589384,-34.589834 0,-19.099193 15.489038,-34.588614 34.589384,-34.588614 m -4.520111,38.579866 2.285938,0 c 0.961502,0 1.747636,0.786444 1.747636,1.747948 l 0,11.464987 c 0,0.960294 -0.786743,1.747637 -1.747636,1.747637 l -2.285938,0 c -0.961814,0 -1.747948,-0.786133 -1.747948,-1.747637 l 0,-11.464987 c 0,-0.961504 0.785524,-1.747948 1.747948,-1.747948"
+-          style="fill:#212121;fill-opacity:1;fill-rule:evenodd;stroke:none"
+-          class="loadinglogo"/>
++    <g transform="translate(20.5,19) scale(0.118)">
++        <path d="M254.31 303.24c-9,28 -21,48 -36,61 -16.01,13 -35.01,20 -59.01,20 -37,0 -67,-12 -91,-37 -24,-25 -36,-57 -36,-96 0,-36 10,-65 30,-86 20,-22 46.99,-33 79.99,-33 24,0 45.01,6 63,19 18,13 32,32 43,56 11,-23 25,-40 42.01,-52 16.99,-12 36.99,-17 60.99,-17 34.01,0 62.01,12 84.01,36 21,24 31.99,55 31.99,93.99 0,36 -9,64 -27.99,85 -19.01,21 -44.01,32 -76,32 -25.01,0 -46,-7 -64,-21 -19,-13 -34,-34 -45,-61z
++                 M234.31 245.25c-11,-22 -22.99,-39 -37,-49 -14,-10 -31,-16 -50,-16 -21,0 -38,7 -51,21 -13,14 -19,32 -19,55 0,24 7.01,43.01 22.01,58 14,15 33,22 55.99,23 18,0 34.01,-7 46,-21 11.99,-14 23,-37 33,-71z
++                 M269.31 263.25c9,24 21,43 36,56 14,12 31.01,19 51,19 21,0 37,-7 49,-20 12,-13 18,-31 18,-53 0,-24 -7,-43 -20,-57 -13,-15 -31,-22 -53,-22 -20,0 -36,7 -50,19 -13,13 -23,33 -31,58z"
++              style="fill:#5a5cae;fill-rule:evenodd;stroke:none" class="loadinglogo"/>
++    </g>
+ </svg>
+ <!-- END LOADING SVG -->
+ 
+--- a/html/settings.html
++++ b/html/settings.html
+@@ -4,24 +4,16 @@
+ <!-- HEAD -->
+ <head>
+ <meta charset="UTF-8">
+-<title>MOD Settings</title>
++<title>LoopPad Settings</title>
+ 
+-<link rel="apple-touch-icon" sizes="57x57" href="img/favicon/apple-icon-57x57.png">
+-<link rel="apple-touch-icon" sizes="60x60" href="img/favicon/apple-icon-60x60.png">
+-<link rel="apple-touch-icon" sizes="72x72" href="img/favicon/apple-icon-72x72.png">
+-<link rel="apple-touch-icon" sizes="76x76" href="img/favicon/apple-icon-76x76.png">
+-<link rel="apple-touch-icon" sizes="114x114" href="img/favicon/apple-icon-114x114.png">
+-<link rel="apple-touch-icon" sizes="120x120" href="img/favicon/apple-icon-120x120.png">
+-<link rel="apple-touch-icon" sizes="144x144" href="img/favicon/apple-icon-144x144.png">
+-<link rel="apple-touch-icon" sizes="152x152" href="img/favicon/apple-icon-152x152.png">
+-<link rel="apple-touch-icon" sizes="180x180" href="img/favicon/apple-icon-180x180.png">
+-<link rel="icon" type="image/png" sizes="192x192" href="img/favicon/android-icon-192x192.png">
+-<link rel="icon" type="image/png" sizes="32x32" href="img/favicon/favicon-32x32.png">
+-<link rel="icon" type="image/png" sizes="96x96" href="img/favicon/favicon-96x96.png">
+-<link rel="icon" type="image/png" sizes="16x16" href="img/favicon/favicon-16x16.png">
++<link rel="apple-touch-icon" sizes="180x180" href="img/favicon/looppad-icon-180.png">
++<link rel="icon" type="image/png" sizes="192x192" href="img/favicon/looppad-icon-192.png">
++<link rel="icon" type="image/png" sizes="96x96" href="img/favicon/looppad-icon-96.png">
++<link rel="icon" type="image/png" sizes="32x32" href="img/favicon/looppad-icon-32.png">
++<link rel="icon" type="image/png" sizes="16x16" href="img/favicon/looppad-icon-16.png">
+ <link rel="manifest" href="img/favicon/manifest.json">
+ <meta name="msapplication-TileColor" content="#111111">
+-<meta name="msapplication-TileImage" content="img/favicon/ms-icon-144x144.png">
++<meta name="msapplication-TileImage" content="img/favicon/looppad-icon-192.png">
+ <meta name="theme-color" content="#111111">
+ 
+ <link rel="stylesheet" type="text/css" href="css/fontello/css/fontello.css?v={{version}}"/>
+@@ -29,6 +21,20 @@
+ <link rel="stylesheet" type="text/css" href="css/dashboard.css?v={{version}}"/>
+ <link rel="stylesheet" type="text/css" href="css/fonts.css?v={{version}}"/>
+ 
++<style type="text/css">
++    /* LoopPad artwork. Here and not in main.css, which is generated. The images
++       have names of their own because browsers keep images for a year. */
++    header#pedalboard-actions,
++    #bank-library header,
++    #cloud-plugins-library header,
++    #pedalboards-library header,
++    #file-manager-library header { background-image: url(img/looppad-header.png); }
++    .cloud-plugins,
++    #bank-library #bank-edit,
++    #file-manager-library,
++    #pedalboards-library .pedalboards { background-image: url(img/looppad-watermark.png); }
++</style>
++
+ <style type="text/css" media="screen">
+     .settings-page {
+         bottom: 0px;
+@@ -628,7 +634,7 @@
+     })
+ 
+     $("#button-action-backup-import").click(function () {
+-        if (!confirm("Restoring data from USB stick will erase the current data inside the MOD.\n"
++        if (!confirm("Restoring data from USB stick will erase the current data inside the LoopPad.\n"
+                     +"Are you sure you want to continue?")) {
+             return
+         }
+@@ -919,7 +925,7 @@
+     <div id="bank-library">
+         <div class="box clearfix">
+             <header>
+-                <h1 class="bottom top">MOD Settings</h1>
++                <h1 class="bottom top">LoopPad Settings</h1>
+             </header>
+             <div class="pedalboards clearfix js-pedalboards"></div>
+         </div>
+@@ -979,20 +985,20 @@
+                 <form class="form">
+                     <!--
+                     <p>
+-                        <b>Power off the MOD</b>.<br/>
++                        <b>Power off the LoopPad</b>.<br/>
+                         Note that all unsaved pedalboard changes will be lost.
+                     </p>
+                     <label>
+-                        <input type="button" id="button-action-poweroff" value="Power off MOD"></input>
++                        <input type="button" id="button-action-poweroff" value="Power off LoopPad"></input>
+                     </label>
+                     <br/><br/>
+                     -->
+                     <p>
+-                        <b>Reboot the MOD</b>.<br/>
++                        <b>Reboot the LoopPad</b>.<br/>
+                         Note that all unsaved pedalboard changes will be lost.
+                     </p>
+                     <label>
+-                        <input type="button" id="button-action-reboot" value="Reboot MOD"></input>
++                        <input type="button" id="button-action-reboot" value="Reboot LoopPad"></input>
+                     </label>
+                     <br/><br/>
+                     <p style="display:none">
+@@ -1089,9 +1095,9 @@
+                         </input>
+                     </label>
+                     <p>
+-                        MOD runs at 128 frames by default, enable this option to run JACK with 256 frames instead.<br/>
++                        The LoopPad runs at 64 frames by default, enable this option to run JACK with 256 frames instead.<br/>
+                         Useful if you need the extra time for more plugin processing.<br/>
+-                        Obviously this doubles the latency, so only enable it if really necessary.
++                        This makes the latency about four times as long, so only enable it if really necessary.
+                     </p>
+                 </form>
+ 
+--- a/html/allguis.html
++++ b/html/allguis.html
+@@ -2,7 +2,7 @@
+ <html>
+ <head>
+     <meta charset="UTF-8">
+-    <title>MOD</title>
++    <title>LoopPad</title>
+     <link rel="stylesheet" type="text/css" href="css/bootstrap.min.css"/>
+     <link rel="stylesheet" type="text/css" href="css/main.css"/>
+     <link rel="stylesheet" type="text/css" href="css/dashboard.css"/>
+--- a/html/icon.html
++++ b/html/icon.html
+@@ -2,7 +2,7 @@
+ <html>
+ <head>
+     <meta charset="UTF-8">
+-    <title>MOD</title>
++    <title>LoopPad</title>
+     <link rel="stylesheet" type="text/css" href="css/fontello/css/fontello.css"/>
+     <link rel="stylesheet" type="text/css" href="css/main.css"/>
+     <link rel="stylesheet" type="text/css" href="css/dashboard.css"/>
+--- a/html/pedalboard.html
++++ b/html/pedalboard.html
+@@ -2,7 +2,7 @@
+ <html>
+ <head>
+     <meta charset="UTF-8">
+-    <title>MOD</title>
++    <title>LoopPad</title>
+     <link rel="stylesheet" type="text/css" href="css/fontello/css/fontello.css"/>
+     <link rel="stylesheet" type="text/css" href="css/main.css"/>
+     <link rel="stylesheet" type="text/css" href="css/dashboard.css"/>
+--- a/html/js/upgrade.js
++++ b/html/js/upgrade.js
+@@ -185,7 +185,7 @@
+         if (m == 12 && (d == 24 || d == 25) && ! self.data('eggshown')) {
+             self.data('eggshown', true)
+             setTimeout(function() {
+-                new Notification('warn', 'The MOD Team wishes you happy holidays!', 8000)
++                new Notification('warn', 'Happy holidays!', 8000)
+             }, 5000)
+         }
+     },

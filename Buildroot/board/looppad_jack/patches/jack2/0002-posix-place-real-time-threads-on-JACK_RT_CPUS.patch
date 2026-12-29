@@ -1,0 +1,142 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Wed, 21 Oct 2026 17:00:00 -0700
+Subject: [PATCH] posix: place real-time threads on the cores in JACK_RT_CPUS
+
+On the LoopPad the audio graph is meant to have cores 1-3 to itself, with the
+interrupts and everything else on core 0. Measured on a Pi 4 at 1.5 GHz with a
+23-pedal board, that layout cuts the slowest JACK cycle from about 1170-1220 us
+to 1040-1050 us of the 1333 us period.
+
+Pinning whole processes does not get there. Pinned to cores 1-3, jackd and
+mod-host keep about 40 non-RT threads on the audio cores - notification,
+control and socket threads, the ones that carry mod-ui's commands and the port
+monitoring - and the slowest cycle only falls to about 1120-1170 us. Pinned to
+core 0, every client RT thread lands there too, because libjack starts a
+client's process thread from one of those non-RT threads and promotes it to RT
+afterwards; affinity is inherited at creation.
+
+So place each thread as it becomes real-time, in the one class every JACK RT
+thread goes through: JackPosixThread::StartImp() for threads created RT and
+AcquireRealTimeImp() for threads promoted later, which is how every client
+process thread starts. The cores come from JACK_RT_CPUS, a CPU list such as
+"1-3", read once. Unset, empty or unparseable, nothing changes; a bad value is
+logged and ignored rather than failing thread creation, and so is a failed
+setaffinity - losing the placement must never cost the audio thread.
+
+The S60jackd and S65modhost scripts start the daemons on the housekeeping core
+with JACK_RT_CPUS set (see /etc/looppad-cpus). Clients inherit nothing from
+jackd here: each client process reads its own environment, so a client started
+without JACK_RT_CPUS keeps today's behaviour.
+---
+--- a/posix/JackPosixThread.cpp
++++ b/posix/JackPosixThread.cpp
+@@ -24,6 +24,8 @@
+ #include "JackGlobals.h"
+ #include <string.h> // for memset
+ #include <unistd.h> // for _POSIX_PRIORITY_SCHEDULING check
++#include <stdlib.h> // for getenv, strtol
++#include <sched.h>  // for cpu_set_t
+ 
+ //#define JACK_SCHED_POLICY SCHED_RR
+ #define JACK_SCHED_POLICY SCHED_FIFO
+@@ -97,6 +99,72 @@
+     }
+ }
+ 
++// JACK_RT_CPUS: the cores every JACK real-time thread runs on, as a CPU list
++// ("1-3", "1,3", "2"). Unset, empty or unparseable: no change - threads keep
++// whatever affinity they inherit, as before.
++//
++// Pinning the whole process cannot do this. jackd and every client process
++// also run non-RT threads (notification, control, socket I/O) that have no
++// business on the audio cores, and a client's RT thread is created by one of
++// those non-RT threads, so pinning that creator to the housekeeping cores and
++// letting RT threads inherit would put them there too. Here each RT thread is
++// placed as it becomes RT and everything else stays where it was started.
++static cpu_set_t gRTCpus;
++static bool gRTCpusSet = false;
++static pthread_once_t gRTCpusOnce = PTHREAD_ONCE_INIT;
++
++// Fills gRTCpus once, before any caller can read it: several client threads
++// can become RT at the same moment.
++static void ReadRTCpus()
++{
++    const char* env = getenv("JACK_RT_CPUS");
++    cpu_set_t cpus;
++
++    CPU_ZERO(&cpus);
++    if (env == NULL || *env == '\0') {
++        return;
++    }
++
++    const char* p = env;
++    while (*p != '\0') {
++        char* end;
++        long first = strtol(p, &end, 10);
++        long last = first;
++        if (end == p || first < 0 || first >= CPU_SETSIZE) {
++            jack_error("JACK_RT_CPUS: cannot parse \"%s\", ignored", env);
++            return;
++        }
++        p = end;
++        if (*p == '-') {
++            last = strtol(p + 1, &end, 10);
++            if (end == p + 1 || last < first || last >= CPU_SETSIZE) {
++                jack_error("JACK_RT_CPUS: cannot parse \"%s\", ignored", env);
++                return;
++            }
++            p = end;
++        }
++        for (long c = first; c <= last; c++) {
++            CPU_SET(c, &cpus);
++        }
++        if (*p == ',') {
++            p++;
++        } else if (*p != '\0') {
++            jack_error("JACK_RT_CPUS: cannot parse \"%s\", ignored", env);
++            return;
++        }
++    }
++
++    gRTCpus = cpus;
++    gRTCpusSet = true;
++    jack_log("JACK_RT_CPUS = %s", env);
++}
++
++static const cpu_set_t* RTCpus()
++{
++    pthread_once(&gRTCpusOnce, ReadRTCpus);
++    return gRTCpusSet ? &gRTCpus : NULL;
++}
++
+ int JackPosixThread::StartImp(jack_native_thread_t* thread, int priority, int realtime, void*(*start_routine)(void*), void* arg)
+ {
+     pthread_attr_t attributes;
+@@ -136,6 +204,12 @@
+             return -1;
+         }
+ 
++        if (const cpu_set_t* cpus = RTCpus()) {
++            if ((res = pthread_attr_setaffinity_np(&attributes, sizeof(*cpus), cpus))) {
++                jack_error("Cannot set JACK_RT_CPUS affinity for RT thread res = %d", res);
++            }
++        }
++
+     } else {
+         jack_log("JackPosixThread::StartImp : create non RT thread");
+         if ((res = pthread_attr_setinheritsched(&attributes, PTHREAD_EXPLICIT_SCHED))) {
+@@ -241,6 +315,14 @@
+ 
+     jack_log("JackPosixThread::AcquireRealTimeImp priority = %d", priority);
+ 
++    // A client's process thread is started non-RT and promoted here, so this
++    // is where most RT threads get placed; see RTCpus().
++    if (const cpu_set_t* cpus = RTCpus()) {
++        if ((res = pthread_setaffinity_np(thread, sizeof(*cpus), cpus))) {
++            jack_error("Cannot set JACK_RT_CPUS affinity for RT thread res = %d", res);
++        }
++    }
++
+     if ((res = pthread_setschedparam(thread, JACK_SCHED_POLICY, &rtparam)) == 0)
+         return 0;
+ 

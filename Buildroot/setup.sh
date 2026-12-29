@@ -4,7 +4,7 @@
 #
 # Clones the Raspberry Pi kernel (rpi-6.12.y, PREEMPT_RT is in-tree — no patch
 # needed) into build/linux and downloads a Buildroot LTS release. Everything
-# lives under build/ and is independent of ~/Sources/LoopPad_OS.
+# lives under build/.
 
 set -e
 

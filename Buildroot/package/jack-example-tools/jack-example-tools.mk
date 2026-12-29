@@ -7,8 +7,10 @@
 # 0.126.0 has no example-clients directory and Buildroot's jack1 package
 # installs only the jackd daemon. This package puts the tools back.
 #
-# Links against libjack from whichever JACK implementation is selected, so it
-# works with jack1 and does not require switching to jack2.
+# Links against libjack from whichever JACK implementation is selected, so the
+# jack1 -> jack2 switch on this branch costs nothing here beyond the dependency
+# pick below, and keeping the package means jack_lsp/jack_connect/jack_wait stay
+# the same binaries across the switch.
 #
 ################################################################################
 

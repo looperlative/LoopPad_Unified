@@ -23,6 +23,14 @@
 # free. None of the 126 LV2 bundles in the image have modgui, so without these
 # mod-ui renders everything with generic sliders.
 #
+# Four trees are built here: the two REPOS above, MOD's mda-lv2 and swh-lv2
+# forks, and DISTRHO's DPF-Plugins collection. The last one is the exception to
+# the modgui rule - only four of its thirteen bundles have a pedal UI, the other
+# nine ship with complete TTL and presets but render with generic sliders. They
+# are included anyway because they cost nothing: one vendored source tree, no
+# dependencies, and MOD's metadata for all thirteen is already in the
+# mod-lv2-data tarball fetched below. See build-dpf.sh.
+#
 # The build uses the same aarch64 toolchain as the rootfs, so the result is
 # ABI-identical to the image by construction.
 
@@ -120,9 +128,21 @@ echo "built ${built} plugin(s), ${failed} failed"
 # binaries that export exactly the URIs its metadata declares. Verify any
 # change here with `lv2chain -t <uri>`, which runs the plugin offline and
 # reports NaN/Inf - that is what caught the graft.
+
+# mda and dpf both need it, and it is the one expensive download here, so keep
+# it conditional and independent of the order the two are called in.
+MODDATA="${WORK}/mod-lv2-data-master"
+fetch_mod_lv2_data() {
+    [ -d "${MODDATA}" ] && return
+    echo "Fetching mod-lv2-data for modgui assets (large, ~270MB)..."
+    curl -sL --fail -o "${WORK}/mod-lv2-data.tar.gz" \
+        "https://github.com/mod-audio/mod-lv2-data/archive/refs/heads/master.tar.gz"
+    tar xzf "${WORK}/mod-lv2-data.tar.gz" -C "${WORK}"
+}
+
 build_mda() {
     local mda="${WORK}/mda-lv2-master"
-    local data="${WORK}/mod-lv2-data-master/plugins-fixed"
+    local data="${MODDATA}/plugins-fixed"
 
     if [ ! -d "${mda}" ]; then
         echo "Fetching mda-lv2 (MOD fork)..."
@@ -130,12 +150,7 @@ build_mda() {
             "https://github.com/mod-audio/mda-lv2/archive/refs/heads/master.tar.gz"
         tar xzf "${WORK}/mda-lv2.tar.gz" -C "${WORK}"
     fi
-    if [ ! -d "${data}" ]; then
-        echo "Fetching mod-lv2-data for modgui assets (large, ~270MB)..."
-        curl -sL --fail -o "${WORK}/mod-lv2-data.tar.gz" \
-            "https://github.com/mod-audio/mod-lv2-data/archive/refs/heads/master.tar.gz"
-        tar xzf "${WORK}/mod-lv2-data.tar.gz" -C "${WORK}"
-    fi
+    fetch_mod_lv2_data
 
     echo
     echo "Building MOD's mda-lv2 fork:"
@@ -162,17 +177,50 @@ build_swh() {
 }
 build_swh
 
+# --- DISTRHO's DPF-Plugins ---------------------------------------------------
+# Thirteen bundles from one vendored tree. Pinned rather than tracking master:
+# this is the exact commit mod-plugin-builder pins for both its dpf-plugins and
+# dpf-plugins-labs packages, which is the commit mod-lv2-data's TTL was written
+# against. We generate no TTL of our own (see build-dpf.sh), so metadata drift
+# would mean ports that do not exist. Bump both together or not at all.
+build_dpf() {
+    local sha="0e92714525c0334908a0eb79d6760e06316c2148"
+    local dpf="${WORK}/DPF-Plugins-${sha}"
+
+    if [ ! -d "${dpf}" ]; then
+        echo "Fetching DPF-Plugins @ ${sha:0:12}..."
+        curl -sL --fail -o "${WORK}/dpf-plugins.tar.gz" \
+            "https://github.com/DISTRHO/DPF-Plugins/archive/${sha}.tar.gz"
+        tar xzf "${WORK}/dpf-plugins.tar.gz" -C "${WORK}"
+    fi
+    fetch_mod_lv2_data
+
+    echo
+    echo "Building DISTRHO's DPF-Plugins:"
+    "${HERE}/build-dpf.sh" "${dpf}" "${MODDATA}" "${STAGE}/lv2" "${CC}" "${CXX}" "${SYSROOT}"
+}
+build_dpf
+
+# --- basic UIs for the rest --------------------------------------------------
+# Links the UIs that upstream ships but never references, and draws a plain one
+# for each plugin that has none. post-build.sh does the same to the image; doing
+# it here too means a deploy gets them.
+echo
+python3 "${HERE}/basic-modgui/apply.py" "${STAGE}/lv2"
+
 # --- sanity check ----------------------------------------------------------
-# A bundle without modgui would load but render as generic sliders, which is
-# the whole thing these repos were chosen to avoid. Check rather than assume -
-# an earlier claim that plugins had modgui turned out to be false.
+# mod-ui only finds a UI that manifest.ttl leads to, so test for that and not
+# for the files: five swh bundles once shipped a complete modgui/ that nothing
+# referenced, and showed up as NO INTERFACE AVAILABLE. Every bundle should say
+# yes; a `NO` is a new plugin that needs an entry in basic-modgui/spec.json.
 echo
 echo "bundle                                   arch      modgui"
 for b in "${STAGE}/lv2"/*.lv2; do
     [ -d "${b}" ] || continue
     so="$(find "${b}" -maxdepth 1 -name '*.so' | head -1)"
     arch="$(file -b "${so}" 2>/dev/null | grep -o 'ARM aarch64' || echo 'NOT-aarch64')"
-    if [ -d "${b}/modgui" ] || [ -f "${b}/modgui.ttl" ] || grep -qls modgui "${b}"/*.ttl; then
+    if grep -qs 'modgui\.ttl' "${b}/manifest.ttl" ||
+       grep -ls 'iconTemplate' "${b}"/*.ttl | grep -qv '/modgui\.ttl$'; then
         gui="yes"
     else
         gui="NO"

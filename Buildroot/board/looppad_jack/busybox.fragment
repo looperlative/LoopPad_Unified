@@ -1,0 +1,10 @@
+# taskset, for the CPU layout in /etc/looppad-cpus. FANCY and CPULIST are what
+# make "taskset -c 1-3 prog" work; without CPULIST only hex masks are accepted.
+CONFIG_TASKSET=y
+CONFIG_FEATURE_TASKSET_FANCY=y
+CONFIG_FEATURE_TASKSET_CPULIST=y
+
+# gzip in tar ("tar zxf"). mod-ui's /sdk/install - the plugin upload route,
+# used by scripts that install pedals - unpacks every package with "tar zxf" and
+# reports "No plugins found in bundle" without it.
+CONFIG_FEATURE_SEAMLESS_GZ=y

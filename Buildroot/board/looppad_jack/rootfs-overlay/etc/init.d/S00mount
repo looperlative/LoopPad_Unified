@@ -8,6 +8,41 @@ mkdir -p /dev/shm        # JACK server sockets; see fstab
 mkdir -p /boot
 mount -a 2>/dev/null || true
 
+# /data, from the partition map (see /usr/bin/looppad-parts and fstab). After
+# mount -a so /boot, which holds the map, is already mounted.
+DATA_DEV="$(/usr/bin/looppad-parts DATA)"
+mkdir -p /data
+mount_data() {
+    mount -t ext4 -o rw,noatime,commit=60 "${DATA_DEV}" /data 2>/dev/null || \
+        echo "S00mount: could not mount ${DATA_DEV} on /data"
+}
+# s_blocks_count_lo, from the ext4 superblock (at 1024, field at 4).
+data_blocks() { od -An -tx4 -j1028 -N4 "${DATA_DEV}" 2>/dev/null; }
+
+# If the power failed while looppad-growdata (below) was growing /data, this
+# mount's journal replay makes the filesystem bigger - but ext4 counted its
+# block groups before the replay. That mount then has no free space, and growing
+# it further hits a BUG_ON in fs/ext4/resize.c. The next mount counts right.
+BLOCKS_BEFORE="$(data_blocks)"
+mount_data
+if [ "$(data_blocks)" != "${BLOCKS_BEFORE}" ]; then
+    echo "S00mount: finishing an interrupted resize of /data, mounting it again"
+    umount /data && mount_data
+fi
+
+# The image ships /data at 128 MB. On a card written with Raspberry Pi Imager or
+# dd nothing has expanded it yet, so grow it to fill the card now, before
+# anything uses it. A no-op on a card that is already full size, and on one
+# migrated from LoopPad_OS, where slot B follows /data. Must never fail the boot.
+/usr/bin/looppad-growdata || true
+
+# CPU layout; see /etc/looppad-cpus. Pin init (respawned gettys) and the rcS
+# runner that forked this script - every later service inherits rcS's mask, so
+# anything not started on AUDIO_CPUS on purpose stays off the audio cores.
+. /etc/looppad-cpus
+taskset -p -c "${HOUSE_CPUS}" 1 >/dev/null 2>&1 || true
+taskset -p -c "${HOUSE_CPUS}" "${PPID}" >/dev/null 2>&1 || true
+
 # Bring up loopback. Nothing else does: Buildroot's stock S40network (which ran
 # `ifup -a` over an /etc/network/interfaces containing only lo) is deleted in
 # post-build.sh, and S10network/S11ethernet handle wlan0/eth0 only.

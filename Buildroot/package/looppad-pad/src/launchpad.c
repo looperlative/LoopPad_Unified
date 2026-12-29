@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * launchpad -- see launchpad.h.
  */
 
@@ -23,6 +28,7 @@ static const unsigned char launchpad_rows[LP_ROWS] = { 81, 71, 61, 51, 41, 31, 2
 
 #define LP_LIGHT_STATIC		0
 #define LP_LIGHT_FLASH		1
+#define LP_LIGHT_RGB		3
 
 /*
  * 0xff is not a legal SysEx data byte, so it can never be a real colour. That
@@ -32,14 +38,30 @@ static const unsigned char launchpad_rows[LP_ROWS] = { 81, 71, 61, 51, 41, 31, 2
 #define LP_UNKNOWN		0xff
 
 /* Pads written per colour-spec message. The device accepts a variable number of
- * triples; 24 keeps the message under 80 bytes, which is comfortably inside any
- * USB MIDI buffer, and a full-grid redraw costs three messages. */
+ * entries; 24 keeps the message under 80 bytes for the palette form, which is
+ * comfortably inside any USB MIDI buffer, and a full-grid redraw costs three
+ * messages. An RGB entry is 5 bytes rather than 3, so the flush works to a byte
+ * budget and simply fits fewer of them per message. */
 #define LP_BATCH		24
+#define LP_MSG_MAX		(LP_HDR_LEN + 1 + LP_BATCH * 5 + 1)
+
+/* The longest a single pad can add: a palette entry plus its flash entry. */
+#define LP_ENTRY_MAX		6
+
+/* Which form a pad is drawn in. Tracked per pad because the two cannot be
+ * mixed within one pad, and because a mode change alone must force a rewrite
+ * even when the nominal colour is unchanged. */
+#define LP_MODE_PALETTE		0
+#define LP_MODE_RGB		1
 
 static unsigned char want_colour[LP_NBUTTONS];
 static unsigned char want_flash[LP_NBUTTONS];
+static unsigned char want_mode[LP_NBUTTONS];
+static unsigned char want_rgb[LP_NBUTTONS][3];
 static unsigned char have_colour[LP_NBUTTONS];
 static unsigned char have_flash[LP_NBUTTONS];
+static unsigned char have_mode[LP_NBUTTONS];
+static unsigned char have_rgb[LP_NBUTTONS][3];
 
 int launchpad_note_to_index(int note)
 {
@@ -80,6 +102,8 @@ void launchpad_invalidate(void)
 {
     memset(have_colour, LP_UNKNOWN, sizeof(have_colour));
     memset(have_flash, LP_UNKNOWN, sizeof(have_flash));
+    memset(have_mode, LP_UNKNOWN, sizeof(have_mode));
+    memset(have_rgb, LP_UNKNOWN, sizeof(have_rgb));
 }
 
 void launchpad_set(int index, unsigned char colour, int flash)
@@ -87,8 +111,27 @@ void launchpad_set(int index, unsigned char colour, int flash)
     if (index < 0 || index >= LP_NBUTTONS)
 	return;
 
+    want_mode[index] = LP_MODE_PALETTE;
     want_colour[index] = colour;
     want_flash[index] = flash ? 1 : 0;
+}
+
+void launchpad_set_rgb(int index, unsigned char r, unsigned char g, unsigned char b)
+{
+    if (index < 0 || index >= LP_NBUTTONS)
+	return;
+
+    /*
+     * SysEx data bytes must have the top bit clear: a value of 0x80 or more
+     * would terminate the message early and leave the device's parser out of
+     * step with us for everything that followed. Callers work in 8-bit, so the
+     * halving happens here rather than at every call site.
+     */
+    want_mode[index] = LP_MODE_RGB;
+    want_rgb[index][0] = r >> 1;
+    want_rgb[index][1] = g >> 1;
+    want_rgb[index][2] = b >> 1;
+    want_flash[index] = 0;	/* blinking is done by repainting, not by the device */
 }
 
 int launchpad_configure(struct lp_midi *m)
@@ -131,6 +174,8 @@ int launchpad_configure(struct lp_midi *m)
      */
     memset(have_colour, LP_COLOR_OFF, sizeof(have_colour));
     memset(have_flash, 0, sizeof(have_flash));
+    memset(have_mode, LP_MODE_PALETTE, sizeof(have_mode));
+    memset(have_rgb, 0, sizeof(have_rgb));
 
     printf("launchpad: programmer mode set, grid cleared\n");
     fflush(stdout);
@@ -143,20 +188,32 @@ int launchpad_flush(struct lp_midi *m)
     if (!lp_midi_connected(m))
 	return -1;
 
-    unsigned char msg[LP_HDR_LEN + 1 + LP_BATCH * 3 + 1] = { LP_HDR, LP_CMD_COLOUR };
+    unsigned char msg[LP_MSG_MAX] = { LP_HDR, LP_CMD_COLOUR };
     size_t n = LP_HDR_LEN + 1;
     int pending = 0;
 
     for (int i = 0; i < LP_NBUTTONS; i++)
     {
-	if (want_colour[i] == have_colour[i] && want_flash[i] == have_flash[i])
+	int dirty;
+
+	if (want_mode[i] != have_mode[i])
+	    dirty = 1;			/* a mode change always needs rewriting */
+	else if (want_mode[i] == LP_MODE_RGB)
+	    dirty = memcmp(want_rgb[i], have_rgb[i], 3) != 0;
+	else
+	    dirty = want_colour[i] != have_colour[i] || want_flash[i] != have_flash[i];
+
+	if (!dirty)
 	    continue;
 
 	int note = launchpad_index_to_note(i);
 
-	/* A flashing pad costs two triples, so make room for two before
-	 * appending either -- checking afterwards would overrun msg. */
-	if (pending + 2 > LP_BATCH)
+	/*
+	 * Entries are 3 bytes (palette), 5 (RGB) or 6 (palette plus its flash),
+	 * so budget in bytes rather than counting entries, and leave room for
+	 * the terminating 0xf7. Checking afterwards would overrun msg.
+	 */
+	if (n + LP_ENTRY_MAX + 1 > sizeof(msg))
 	{
 	    msg[n++] = 0xf7;
 
@@ -170,28 +227,44 @@ int launchpad_flush(struct lp_midi *m)
 	    pending = 0;
 	}
 
-	/*
-	 * The static write goes out first in both cases. On its own it is the
-	 * whole update for a steady pad, and it also cancels any flashing the
-	 * pad was doing, so a flash-to-steady transition needs nothing else.
-	 */
-	msg[n++] = LP_LIGHT_STATIC;
-	msg[n++] = (unsigned char) note;
-	msg[n++] = want_colour[i];
-	pending++;
-
-	if (want_flash[i])
+	if (want_mode[i] == LP_MODE_RGB)
 	{
-	    /* Flashing alternates the pad's static colour with this one, so a
-	     * colour of "off" gives a plain blink at the device's own rate. */
-	    msg[n++] = LP_LIGHT_FLASH;
+	    msg[n++] = LP_LIGHT_RGB;
 	    msg[n++] = (unsigned char) note;
-	    msg[n++] = LP_COLOR_OFF;
+	    msg[n++] = want_rgb[i][0];
+	    msg[n++] = want_rgb[i][1];
+	    msg[n++] = want_rgb[i][2];
 	    pending++;
+	}
+	else
+	{
+	    /*
+	     * The static write goes out first in both cases. On its own it is
+	     * the whole update for a steady pad, and it also cancels any
+	     * flashing the pad was doing, so a flash-to-steady transition needs
+	     * nothing else.
+	     */
+	    msg[n++] = LP_LIGHT_STATIC;
+	    msg[n++] = (unsigned char) note;
+	    msg[n++] = want_colour[i];
+	    pending++;
+
+	    if (want_flash[i])
+	    {
+		/* Alternates with the pad's static colour. Note padd does its
+		 * own blinking by repainting, so this path is only reached by a
+		 * caller that asks for the device's flash explicitly. */
+		msg[n++] = LP_LIGHT_FLASH;
+		msg[n++] = (unsigned char) note;
+		msg[n++] = LP_COLOR_OFF;
+		pending++;
+	    }
 	}
 
 	have_colour[i] = want_colour[i];
 	have_flash[i] = want_flash[i];
+	have_mode[i] = want_mode[i];
+	memcpy(have_rgb[i], want_rgb[i], 3);
     }
 
     if (pending > 0)

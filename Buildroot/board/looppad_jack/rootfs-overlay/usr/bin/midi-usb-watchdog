@@ -1,0 +1,168 @@
+#!/bin/sh
+# midi-usb-watchdog - notice a USB MIDI device whose output has wedged, and
+# reset it in software so nobody has to reach for the cable.
+#
+# THE FAILURE THIS EXISTS FOR
+#
+# An Akai APC mini mk2 driven by lv2lp1 stopped accepting MIDI after some hours.
+# The state it left behind, in /proc/asound/card1/midi0:
+#
+#     Output 0   Tx bytes 809001   Buffer size 4096   Avail 0
+#     Output 1   Tx bytes 808880   Buffer size 4096   Avail 0
+#
+# Avail 0 means the 4 KB rawmidi output buffer is completely full, and Tx bytes
+# did not move across repeated samples. Both substreams are cables of the SAME
+# USB bulk OUT endpoint, so the endpoint had stopped draining. Nothing was
+# logged - no stall, no reset, no disconnect, no USB error at all - which is the
+# signature of the device NAKing forever, i.e. its firmware hung. Everything
+# upstream kept pushing, and the kernel filled its entire ring buffer with
+# "ALSA: seq_midi: MIDI output buffer overrun", destroying the history of how it
+# started.
+#
+# Unplugging and replugging cleared it. So does an unbind/bind, which is all
+# this does - verified on the wedged device before this script was written.
+#
+# The routing and plugin fixes that removed the suspected trigger are elsewhere
+# (mod-host patch 0011, mod-midi-merger patch 0004, /etc/looppad-midi-owned).
+# This is the safety net under them: the trigger was inferred, not proved, and a
+# box that heals itself is worth having either way. A reset appearing in the log
+# means that inference was wrong - and the snapshot written next to it is the
+# evidence the kernel log no longer keeps.
+#
+# WHAT COUNTS AS WEDGED
+#
+# An Output substream that is open, reports Avail 0, and whose Tx bytes has not
+# advanced for ${STRIKES} consecutive polls. Both halves matter: Avail 0 alone is
+# a normal instant during a burst, and a frozen Tx alone is just an idle device.
+# Input substreams are ignored - their Avail is 0 whenever there is nothing to
+# read, which is almost always.
+#
+# Substreams that were never opened print only "Tx bytes" with no Avail line;
+# they never produce a sample and so can never trip this.
+
+POLL=5           # seconds between samples
+STRIKES=6        # consecutive wedged samples before resetting (6 x 5s = 30s)
+COOLDOWN=30      # seconds to leave a device alone after resetting it
+LOG=/data/midiwatch.log
+LOG_MAX=262144   # bytes; rotated to .1 past this
+STATE=/run/midiwatch.state
+
+log() {
+    # /data survives reboots, unlike /var/log, which is tmpfs. This log is the
+    # only record that a wedge ever happened.
+    if [ -f "${LOG}" ]; then
+        size=$(wc -c < "${LOG}" 2>/dev/null || echo 0)
+        [ "${size}" -gt "${LOG_MAX}" ] && mv -f "${LOG}" "${LOG}.1"
+    fi
+    echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "${LOG}"
+}
+
+# One line per open output substream: "<proc path>/outN <tx bytes> <avail>".
+sample() {
+    for f in /proc/asound/card*/midi*; do
+        [ -r "${f}" ] || continue
+        awk -v key="${f}" '
+            /^Output [0-9]+$/ { sect = "out"; idx = $2; tx = ""; next }
+            /^Input [0-9]+$/  { sect = "";                       next }
+            sect == "out" && /^[ \t]+Tx bytes/ { tx = $NF; next }
+            sect == "out" && /^[ \t]+Avail/ {
+                # Avail is the last field of an open Output block. A substream
+                # nobody has opened stops after Tx bytes and never gets here.
+                if (tx != "") print key "/out" idx, tx, $NF
+                sect = ""
+                next
+            }
+        ' "${f}"
+    done
+}
+
+# /sys/class/sound/cardN/device points at the USB *interface*; the bus id we can
+# unbind is on the parent that carries idVendor. Walk up until we find it.
+usb_busid_for_card() {
+    dev=$(readlink -f "/sys/class/sound/card$1/device" 2>/dev/null) || return 1
+    [ -n "${dev}" ] || return 1
+
+    while [ "${dev}" != "/" ] && [ -n "${dev}" ]; do
+        if [ -r "${dev}/idVendor" ]; then
+            basename "${dev}"
+            return 0
+        fi
+        dev=$(dirname "${dev}")
+    done
+
+    return 1
+}
+
+reset_card() {
+    card="$1"
+    reason="$2"
+
+    busid=$(usb_busid_for_card "${card}")
+    if [ -z "${busid}" ]; then
+        log "card${card}: ${reason} - but it is not a USB device, leaving it alone"
+        return 1
+    fi
+
+    name=$(cat "/proc/asound/card${card}/id" 2>/dev/null)
+
+    log "card${card} (${name:-unknown}, usb ${busid}): ${reason} - resetting"
+
+    # The snapshot. The kernel ring buffer is usually already destroyed by the
+    # overrun flood by the time we get here, so take our own copy of everything
+    # that says how the graph looked at the moment it was stuck.
+    {
+        echo "--- /proc/asound/card${card}/midi* ---"
+        cat /proc/asound/card${card}/midi* 2>/dev/null
+        echo "--- /proc/asound/seq/clients (output pools) ---"
+        grep -E 'Client |Pool size|Cells in use|Peak cells|Alloc ' /proc/asound/seq/clients 2>/dev/null
+        echo "--- jack_lsp -c ---"
+        jack_lsp -c 2>&1
+        echo "--- dmesg tail ---"
+        dmesg 2>/dev/null | tail -20
+    } >> "${LOG}" 2>&1
+
+    echo "${busid}" > /sys/bus/usb/drivers/usb/unbind 2>>"${LOG}"
+    sleep 2
+    echo "${busid}" > /sys/bus/usb/drivers/usb/bind 2>>"${LOG}"
+
+    log "card${card}: reset done"
+    return 0
+}
+
+log "midi-usb-watchdog started (poll ${POLL}s, ${STRIKES} strikes, cooldown ${COOLDOWN}s)"
+
+: > "${STATE}"
+
+while true; do
+    sleep "${POLL}"
+
+    sample > "${STATE}.cur"
+
+    # Carry the strike count forward: a substream is struck when it still reports
+    # Avail 0 AND its Tx bytes is identical to last time.
+    awk '
+        FNR == NR { tx[$1] = $2; strikes[$1] = $3; next }
+        {
+            s = 0
+            if ($3 == 0 && ($1 in tx) && tx[$1] == $2)
+                s = strikes[$1] + 1
+            print $1, $2, s
+        }
+    ' "${STATE}" "${STATE}.cur" > "${STATE}.new"
+
+    mv -f "${STATE}.new" "${STATE}"
+    rm -f "${STATE}.cur"
+
+    # Reset at most one card per pass; the state is dropped afterwards because a
+    # replugged device may come back on a different card number.
+    wedged=$(awk -v n="${STRIKES}" '$3 >= n { print $1; exit }' "${STATE}")
+    [ -n "${wedged}" ] || continue
+
+    card=$(echo "${wedged}" | sed -n 's|^/proc/asound/card\([0-9]*\)/.*|\1|p')
+    [ -n "${card}" ] || continue
+
+    reset_card "${card}" "output wedged for $((POLL * STRIKES))s (${wedged}, Avail 0, Tx frozen)"
+
+    : > "${STATE}"
+    sleep "${COOLDOWN}"
+done

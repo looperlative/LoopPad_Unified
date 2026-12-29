@@ -64,8 +64,43 @@ umount_part() {
 mount_boot()  { mount_part "$1" 1; }
 umount_boot() { umount_part "$1"; }
 
-# Data partition is p4 on the A/B layout.
-mount_data()  { mount_part "$1" 4; }
+# --- Partition map ----------------------------------------------------------
+#
+# Two 4-partition layouts carry this OS:
+#
+#   freshly flashed   p1 boot  p2 slot A  p3 slot B  p4 data
+#   migrated from     p1 boot  p2 slot A  p3 data    p4 slot B
+#   LoopPad_OS
+#
+# A migrated card says so in looppad-parts.txt on its boot partition (written
+# by the USB upgrader, tools/legacy-upgrade/). No file = freshly flashed.
+# Same parsing rules as /usr/bin/looppad-parts on the device.
+
+# part_from_map <boot mnt> DATA|SLOT_A|SLOT_B -> partition NUMBER
+part_from_map() {
+    local mnt="$1" key="$2" v
+    v=$(sudo sed -n "s|^${key}=/dev/mmcblk0p\([1-4]\)[[:space:]]*\$|\1|p" \
+            "${mnt}/looppad-parts.txt" 2>/dev/null | tr -d '\r' | head -n1)
+    if [ -z "${v}" ]; then
+        case "${key}" in
+            DATA)   v=4 ;;
+            SLOT_A) v=2 ;;
+            SLOT_B) v=3 ;;
+        esac
+    fi
+    echo "${v}"
+}
+
+# Data partition number, read from the card's own boot partition.
+data_partition() {
+    local dev="$1" bmnt n
+    bmnt="$(mount_boot "${dev}")"
+    n="$(part_from_map "${bmnt}" DATA)"
+    umount_boot "${bmnt}"
+    echo "${n}"
+}
+
+mount_data()  { mount_part "$1" "$(data_partition "$1")"; }
 umount_data() { umount_part "$1"; }
 
 # Active slot letter, read from slot.txt on a mounted boot partition.
@@ -81,8 +116,22 @@ The card may not have been written by this tooling." ;;
 
 other_slot() { [ "$1" = "A" ] && echo B || echo A; }
 
-# Slot letter -> partition number on the card (A=2, B=3).
-slot_partition() { [ "$1" = "A" ] && echo 2 || echo 3; }
+# slot_partition <boot mnt> <slot> -> partition number. A=2 on both layouts;
+# B=3 on a freshly flashed card, 4 on one migrated from LoopPad_OS.
+slot_partition() { part_from_map "$1" "SLOT_$2"; }
+
+# Point a cmdline.txt at the right root partition and carry pusa mode's kernel
+# arguments over from the running cmdline, so the slot switch does not cost an
+# extra reboot while S06boardvariant puts them back.
+#   fix_cmdline <file> <partition number> <boot mnt>
+fix_cmdline() {
+    local f="$1" part="$2" mnt="$3"
+    sudo sed -i "s|root=/dev/mmcblk0p[0-9]*|root=/dev/mmcblk0p${part}|" "${f}"
+    if sudo grep -q 'isolcpus=3' "${mnt}/cmdline.txt" 2>/dev/null && \
+       ! sudo grep -q 'isolcpus=3' "${f}"; then
+        sudo sed -i '1s|[[:space:]]*$| isolcpus=3 nohz_full=3 rcu_nocbs=3|' "${f}"
+    fi
+}
 
 # Copy a slot's kernel/DTB/overlays/cmdline into the boot root, making it active.
 #
@@ -96,11 +145,28 @@ activate_slot() {
     [ -d "${src}" ] || die "slot ${slot} is missing from the card (${src})"
     [ -f "${src}/cmdline.txt" ] || die "slot ${slot} has no cmdline.txt"
 
+    fix_cmdline "${src}/cmdline.txt" "$(slot_partition "${mnt}" "${slot}")" "${mnt}"
+
     sudo cp "${src}/kernel8.img"         "${mnt}/kernel8.img"
     sudo cp "${src}/bcm2711-rpi-4-b.dtb" "${mnt}/bcm2711-rpi-4-b.dtb"
     sudo rm -rf "${mnt}/overlays"
     sudo cp -r "${src}/overlays"         "${mnt}/overlays"
     sudo cp "${src}/cmdline.txt"         "${mnt}/cmdline.txt"
+    sync
+
+    # config.txt last, by rename, so a power cut leaves the old one or the new
+    # one. A caller with a new config.txt stages it as config.txt.new. A card
+    # migrated from LoopPad_OS booted slot B through os_prefix=slots/B/ (see
+    # tools/legacy-upgrade): drop that, or the firmware would keep reading
+    # slots/B/ and never see the root files just copied.
+    if [ -f "${mnt}/config.txt.new" ]; then
+        sudo mv -f "${mnt}/config.txt.new" "${mnt}/config.txt"
+    elif sudo grep -q '^os_prefix=' "${mnt}/config.txt" 2>/dev/null; then
+        sudo sed '/^os_prefix=/d' "${mnt}/config.txt" | sudo tee "${mnt}/config.txt.new" >/dev/null
+        sync
+        sudo mv -f "${mnt}/config.txt.new" "${mnt}/config.txt"
+    fi
+    sync
 
     # slot.txt last: if anything above fails we have not yet claimed success.
     echo "${slot}" | sudo tee "${mnt}/slot.txt" >/dev/null

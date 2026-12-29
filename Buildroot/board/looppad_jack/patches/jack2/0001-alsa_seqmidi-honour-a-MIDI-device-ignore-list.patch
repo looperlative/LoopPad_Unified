@@ -1,0 +1,192 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Mon, 17 Aug 2026 09:20:00 -0700
+Subject: [PATCH] alsa_seqmidi: let a device be reserved for something other
+ than the graph
+
+A MIDI device is not always an instrument. On the LoopPad the Novation Launchpad
+is normally a control surface: padd holds its rawmidi device open and drives the
+8x8 button grid over it. It must not also appear in the pedalboard as a MIDI
+input, and when it is not being used as a control surface it must appear exactly
+like any other interface.
+
+Exclusive rawmidi access does not settle this on its own. Whoever opens the
+device first wins and the loser fails, so the outcome depends on ordering:
+
+  - at boot padd wins, because S59padd runs before S60jackd, and this bridge's
+    subscription then fails with EBUSY - noisily, but harmlessly;
+
+  - a Launchpad plugged in while the system is running is a real race between
+    padd's inotify watch on /dev/snd and the sequencer announcement that drives
+    port_thread. If this bridge wins, padd's open returns EBUSY and the control
+    surface silently does not work.
+
+Losing that race is the bad outcome and it is not detectable after the fact, so
+the exclusion has to be stated rather than raced for. Read a list of device names
+to leave alone from /run/looppad-midi-ignore (overridable with
+JACK_MIDI_IGNORE_FILE, which is how this gets tested without the hardware) and
+skip matching devices in port_create(), before the port is registered or
+subscribed to. They then do not exist as far as the JACK graph is concerned,
+which also keeps them out of the MIDI device lists hosts build from it - where
+they would otherwise be listed but impossible to connect.
+
+Format is one case-insensitive substring per line, matched against the ALSA
+sequencer client name, with blank lines and '#' comments ignored. A missing or
+unreadable file excludes nothing, so on any other system the bridge behaves
+exactly as before.
+
+THIS IS A RE-PORT, NOT A COPY, of the jack1 patch this branch replaces - see
+0002-alsa_midi-honour-a-MIDI-device-ignore-list.patch under the deleted
+board/looppad_jack/patches/jack1/, in the history of this branch's first
+commits. That one patched a2j_port_create() in jack1's drivers/alsa_midi/port.c,
+the a2j-derived slave driver behind "jackd -X alsa_midi". jack2 has no such one:
+its ALSA sequencer bridge is this file, a different lineage of the same idea,
+reached with "-X seq" as a parameter of the alsa BACKEND rather than as a server
+option. The hook point is the same in spirit - bail out before jack_port_register
+and before the sequencer subscription - and the file format and the
+JACK_MIDI_IGNORE_FILE override are deliberately identical, so S45sound and
+S59padd need no change at all.
+
+--- a/linux/alsa/alsa_seqmidi.c
++++ b/linux/alsa/alsa_seqmidi.c
+@@ -47,6 +47,7 @@
+ #include <pthread.h>
+ #include <time.h>
+ #include <ctype.h>
++#include <string.h>
+ #include <limits.h>
+ 
+ #include "midiport.h"
+@@ -474,6 +475,110 @@
+ 	free(port);
+ }
+ 
++/* Devices this bridge must leave alone.
++ *
++ * A MIDI device can be claimed by something other than the audio graph. On the
++ * LoopPad the Novation Launchpad is normally a control surface: padd holds its
++ * rawmidi device open and drives the button grid over it, and it must not also
++ * appear as an instrument input feeding the pedalboard.
++ *
++ * Exclusive rawmidi access alone does not settle this. Whoever opens the device
++ * first wins, and the loser fails - if this bridge subscribes first, padd's open
++ * returns EBUSY and the control surface silently stops working. At boot padd
++ * wins because it starts before jackd, but a device plugged in later is a
++ * genuine race between padd's /dev/snd watch and the sequencer announcement that
++ * drives port_thread. Naming the excluded devices settles it in one direction,
++ * every time, and also keeps them out of the MIDI device lists that hosts build
++ * from the JACK graph, where they would be visible but unusable.
++ *
++ * Format: one case-insensitive substring per line, matched against the ALSA
++ * sequencer client name; blank lines and '#' comments ignored. A missing or
++ * unreadable file excludes nothing, so the default behaviour is unchanged.
++ * The path can be overridden with JACK_MIDI_IGNORE_FILE, which is how you test
++ * this without a control surface attached.
++ *
++ * Kept compatible with the jack1 version of this patch: same file, same
++ * environment variable, same matching rules. Only the host driver differs.
++ */
++#define LP_MIDI_IGNORE_FILE "/run/looppad-midi-ignore"
++
++static
++int
++lp_str_contains_nocase(const char *haystack, const char *needle)
++{
++	size_t nlen = strlen(needle);
++	size_t i;
++
++	if (nlen == 0)
++		return 0;
++
++	for (i = 0; haystack[i] != '\0'; i++) {
++		size_t j;
++
++		for (j = 0; j < nlen; j++) {
++			if (tolower((unsigned char)haystack[i + j]) !=
++			    tolower((unsigned char)needle[j]))
++				break;
++		}
++
++		if (j == nlen)
++			return 1;
++	}
++
++	return 0;
++}
++
++static
++const char *
++lp_midi_ignore_file(void)
++{
++	const char *path = getenv("JACK_MIDI_IGNORE_FILE");
++
++	return path != NULL ? path : LP_MIDI_IGNORE_FILE;
++}
++
++static
++int
++lp_client_is_ignored(const char *client_name)
++{
++	char line[128];
++	FILE *fp;
++	int ignored = 0;
++
++	if (client_name == NULL)
++		return 0;
++
++	fp = fopen(lp_midi_ignore_file(), "r");
++	if (fp == NULL)
++		return 0;
++
++	while (!ignored && fgets(line, sizeof(line), fp) != NULL) {
++		char *start = line;
++		char *end;
++
++		end = strchr(start, '#');
++		if (end != NULL)
++			*end = '\0';
++
++		while (*start != '\0' && isspace((unsigned char)*start))
++			start++;
++
++		end = start + strlen(start);
++		while (end != start && isspace((unsigned char)end[-1]))
++			end--;
++		*end = '\0';
++
++		if (*start == '\0')
++			continue;
++
++		ignored = lp_str_contains_nocase(client_name, start);
++	}
++
++	fclose(fp);
++
++	return ignored;
++}
++
+ static
+ port_t* port_create(alsa_seqmidi_t *self, int type, snd_seq_addr_t addr, const snd_seq_port_info_t *info)
+ {
+@@ -494,6 +599,22 @@
+ 	snd_seq_get_any_client_info (self->seq, addr.client, client_info);
+ 
+ 	const char *device_name = snd_seq_client_info_get_name(client_info);
++
++	/* Checked before the port is named, registered or subscribed to, so an
++	   ignored device is never seen by anything reading the JACK graph.
++	   See LP_MIDI_IGNORE_FILE above.
++
++	   Unwound by hand rather than with "goto failed", because port_free() logs
++	   "port deleted: %s" and port->name is still the zeroed calloc here - it
++	   would print an empty name for a port that was never created. Nothing
++	   else is allocated yet, so free() is the whole cleanup. */
++	if (lp_client_is_ignored(device_name)) {
++		info_log("ignoring MIDI device '%s' (listed in %s)",
++			 device_name, lp_midi_ignore_file());
++		free(port);
++		return NULL;
++	}
++
+ 	snprintf(port->name, sizeof(port->name), "alsa_pcm:%s/midi_%s_%d",
+ 		 device_name, port_type[type].name, addr.port+1);
+ 

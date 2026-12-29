@@ -1,0 +1,96 @@
+effects: finish cleanly when jackd is already gone
+
+mod-host sometimes aborted at a reboot, leaving a 300 MB core in /data/cores:
+
+  rtmempool.c:126: rtsafe_memory_pool_destroy: Assertion `0' failed.
+
+init sends SIGTERM to every process at once. If jackd is gone by the time
+effects_remove(REMOVE_ALL) runs, jack_deactivate() fails for the first plugin
+and it returned there: no plugin was closed, and the event queue was not
+emptied. The pool those events come from then aborts, as it insists on having
+all of them back. In both cores the queue held readings of a meter pedal.
+
+Carry on when removing everything. Also empty the queue once more after the
+last client is closed, as callbacks can add to it until then, and free the text
+of a discarded log message, which was leaked.
+
+--- a/src/effects.c	2026-12-27 22:54:42.389961632 -0800
++++ b/src/effects.c	2026-12-27 23:00:36.931299144 -0800
+@@ -879,6 +879,7 @@
+ static void FreeWheelMode(int starting, void* data);
+ static void PortRegistration(jack_port_id_t port_id, int reg, void* data);
+ static void RunPostPonedEvents(int ignored_effect_id);
++static void DiscardPostPonedEvents(void);
+ static void* PostPonedEventsThread(void* arg);
+ #ifdef MOD_HMI_BUILD
+ static void* HMIClientThread(void* arg);
+@@ -1846,6 +1847,28 @@
+     }
+ }
+ 
++// drop all queued events without sending them, giving their memory back to the pool
++static void DiscardPostPonedEvents(void)
++{
++    struct list_head queue, *it, *it2;
++    INIT_LIST_HEAD(&queue);
++
++    pthread_mutex_lock(&g_rtsafe_mutex);
++    list_splice_init(&g_rtsafe_list, &queue);
++    pthread_mutex_unlock(&g_rtsafe_mutex);
++
++    list_for_each_safe(it, it2, &queue)
++    {
++        postponed_event_list_data *const eventptr = list_entry(it, postponed_event_list_data, siblings);
++
++        // the only event that owns memory of its own
++        if (eventptr->event.type == POSTPONED_LOG_MESSAGE)
++            free(eventptr->event.log_message.msg);
++
++        rtsafe_memory_pool_deallocate(g_rtsafe_mem_pool, eventptr);
++    }
++}
++
+ static void* PostPonedEventsThread(void* arg)
+ {
+     while (g_postevents_running == 1)
+@@ -4918,6 +4941,10 @@
+     lilv_node_free(g_lilv_nodes.trigger);
+     lilv_node_free(g_lilv_nodes.worker_interface);
+     lilv_world_free(g_lv2_data);
++
++    /* The pool aborts if any event is still out. effects_remove() emptied the
++       queue, but JACK's callbacks could add to it until the clients closed. */
++    DiscardPostPonedEvents();
+     rtsafe_memory_pool_destroy(g_rtsafe_mem_pool);
+     sem_destroy(&g_postevents_semaphore);
+     pthread_mutex_destroy(&g_rtsafe_mutex);
+@@ -6092,7 +6119,10 @@
+         {
+             effect = &g_effects[j];
+ 
+-            if (jack_deactivate(effect->jack_client) != 0)
++            /* When removing everything, carry on: at a reboot jackd gets its
++               SIGTERM together with us and may be gone already. Closing the
++               client below ends its thread either way. */
++            if (jack_deactivate(effect->jack_client) != 0 && effect_id != REMOVE_ALL)
+                 return ERR_JACK_CLIENT_DEACTIVATION;
+         }
+     }
+@@ -6169,16 +6199,7 @@
+         struct list_head queue, *it, *it2;
+ 
+         // RT/mempool stuff
+-        INIT_LIST_HEAD(&queue);
+-        pthread_mutex_lock(&g_rtsafe_mutex);
+-        list_splice_init(&g_rtsafe_list, &queue);
+-        pthread_mutex_unlock(&g_rtsafe_mutex);
+-
+-        list_for_each_safe(it, it2, &queue)
+-        {
+-            postponed_event_list_data *const eventptr = list_entry(it, postponed_event_list_data, siblings);
+-            rtsafe_memory_pool_deallocate(g_rtsafe_mem_pool, eventptr);
+-        }
++        DiscardPostPonedEvents();
+ 
+         // raw midi port list
+         INIT_LIST_HEAD(&queue);

@@ -1,13 +1,29 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * 4x4 button/LED pad driver for the Looperlative LP1 front panel.
  *
- * COPIED VERBATIM from ~/Sources/jacklp1/pad_led.c (also in lp1_main, where it
- * shipped as part of pusalp1). Same author, same hardware. Keep it that way:
- * this file is the load-bearing, field-proven part of the pad, and diverging it
- * means fixes stop flowing between the two products in either direction. The
- * only local addition is bcmhw.h/pad_gpio.c, a two-function stand-in for
- * jacklp1's Broadcom register layer -- deliberately named to match so this file
- * needs no edits at all.
+ * COPIED from pusalp1. Same author, same hardware. Keep it that way as far as
+ * possible: this file is the load-bearing, field-proven part of the pad, and
+ * diverging it means fixes stop flowing between the products in either
+ * direction. The local addition is bcmhw.h/pad_gpio.c, a two-function stand-in
+ * for pusalp1's Broadcom register layer -- deliberately named to match so this
+ * file needs no edits for it.
+ *
+ * ONE DELIBERATE DIVERGENCE, and it is the reason this header no longer says
+ * "verbatim": the LED thread's SCHED_FIFO priority, PAD_LED_THREAD_PRIO below,
+ * is 40 here where the other copies use sched_get_priority_max(), 99. That is a
+ * property of this image, not of the hardware. Here the pad shares a machine
+ * with jackd and mod-host, and this image no longer isolates a CPU for them
+ * (see board/looppad_jack/kernel.fragment.in), so a 1 kHz thread at 99 would
+ * preempt the audio graph on whatever core it landed on. On the other products
+ * the pad IS the application and there is nothing above it to protect.
+ *
+ * The divergence is one #define and the assignment that uses it. Keep it that
+ * small, and when merging from pusalp1 take everything else and reapply this.
  *
  * Hardware, for anyone reading this without the other tree to hand:
  *   - Two LED-driver/expander chips on /dev/i2c-1 at 0x20 and 0x24.
@@ -41,6 +57,13 @@
 #include "pad_led.h"
 #include "bcmhw.h"
 
+/*
+ * SCHED_FIFO priority for the LED/button thread.  See the long note at
+ * pad_led_start() for why this is not the maximum, and the divergence note in
+ * the file header for why that makes this file no longer a verbatim copy.
+ */
+#define PAD_LED_THREAD_PRIO 40
+
 // Thread control
 static volatile int thread_running = 0;
 static pthread_t led_thread_id;
@@ -69,8 +92,22 @@ static volatile unsigned int pad_i2c_errors = 0;
 
 static int btnrow = 0;
 static int lastbtnrow = -1;
-static unsigned char lastcdata = 0;
+/* Active low: 0x0f is "nothing held".  Starting from 0 would read as all four
+ * buttons of row 0 held, and the first scan would report four releases of
+ * buttons nobody pressed. */
+static unsigned char lastcdata = 0x0f;
 static int keyreleasecnt = 0;
+
+/*
+ * Buttons already held when the pad was taken over, by physical bit
+ * (row + col * 4), as pad_read_init_buttons() reports them.  Their presses and
+ * releases are swallowed until each has been let go once: someone holding a
+ * button through boot to select a boot mode is still holding it when the scan
+ * starts, and must not have that read as a press (or its release as one).
+ * Kept physical, not virtual, because the rotation is set later and can
+ * change.  Set before pad_led_start(), then touched only by the LED thread.
+ */
+static uint32_t held_until_released = 0;
 
 // Button callback
 static pad_button_callback global_button_callback = NULL;
@@ -387,13 +424,23 @@ int pad_led_start(void) {
         return -4;
     }
 
-    // Set thread priority to maximum
-    param.sched_priority = sched_get_priority_max(SCHED_FIFO);
-    if (param.sched_priority == -1) {
-        fprintf(stderr, "Failed to get max priority: %s\n", strerror(errno));
-        pthread_attr_destroy(&attr);
-        return -5;
-    }
+    /*
+     * BELOW THE AUDIO GRAPH ON PURPOSE. This used to be
+     * sched_get_priority_max(SCHED_FIFO), i.e. 99, which outranked jackd at
+     * FIFO 70 and mod-host with it. That was survivable only for as long as
+     * cmdline.txt isolated CPU 3 and padd kept itself off it; with the
+     * isolation dropped this thread can land on the same core as the audio
+     * graph, and a 1 kHz timer at priority 99 doing I2C would preempt the
+     * looper every period it felt like.
+     *
+     * PAD_LED_THREAD_PRIO sits under jackd's 70 so audio always wins, and
+     * under the PREEMPT_RT default of 50 for threaded IRQs so the interrupts
+     * this thread's own I2C traffic depends on are not held off by it either.
+     * It stays SCHED_FIFO rather than dropping to SCHED_OTHER because the
+     * refresh still wants to be regular; it just must not be regular at the
+     * expense of the audio.
+     */
+    param.sched_priority = PAD_LED_THREAD_PRIO;
 
     ret = pthread_attr_setschedparam(&attr, &param);
     if (ret != 0) {
@@ -517,6 +564,15 @@ unsigned int pad_led_get_i2c_errors(void)
     return pad_i2c_errors;
 }
 
+int pad_ignore_until_released(uint32_t physical_mask)
+{
+    if (thread_running)
+        return -1;  // Only before pad_led_start(): the LED thread owns it after
+
+    held_until_released = physical_mask & 0xffff;
+    return 0;
+}
+
 uint32_t pad_read_init_buttons(void)
 {
     if (!is_initialized)
@@ -598,6 +654,15 @@ static void scan_buttons(void) {
                 if (lastcdata != 0x0f) {
                     for (int col = 0; col < 4; col++) {
                         if (!(lastcdata & (1 << col))) {
+                            uint32_t bit = 1u << (btnrow + col * 4);
+
+                            // Held since startup: this is its first release,
+                            // and it is live from now on, but this is not news.
+                            if (held_until_released & bit) {
+                                held_until_released &= ~bit;
+                                continue;
+                            }
+
                             // Button released at physical [col, btnrow]
                             // Need to translate to virtual coordinates for callbacks
                             int v_col, v_row;
@@ -630,6 +695,10 @@ static void scan_buttons(void) {
             // Button pressed - notify callbacks
             for (int col = 0; col < 4; col++) {
                 if (!(cdata & (1 << col))) {
+                    // Still held since startup: not a press
+                    if (held_until_released & (1u << (btnrow + col * 4)))
+                        continue;
+
                     // Button pressed at physical [col, btnrow]
                     // Need to translate to virtual coordinates for callbacks
                     int v_col, v_row;

@@ -147,4 +147,86 @@ else
 	echo "post-build: installed ${lv2_installed} LV2 plugin bundles into /usr/lib/lv2"
 fi
 
+# A pedal UI for every plugin that came without one, which mod-ui would show as
+# NO INTERFACE AVAILABLE. Here and not only in build-plugins.sh, so that eg-amp
+# (from Buildroot's lv2 package) and an older stage are covered too.
+python3 "${BR2_EXTERNAL_LOOPPAD_JACK_PATH}/../tools/modplugins/basic-modgui/apply.py" \
+	"${TARGET}/usr/lib/lv2" || exit 1
+
+# ---------------------------------------------------------------------------
+# Looperlative's own plugins, for /data/mod/lv2
+# ---------------------------------------------------------------------------
+# The lv2lp1 pedal (prebuilt/lv2lp1.lv2) belongs on /data/mod/lv2, not in
+# /usr/lib/lv2: it updates on its own cadence, and a plugin that is in both
+# places shows up twice in the MOD browser.
+#
+# So the image carries it OUTSIDE LV2_PATH, in /usr/share/looppad/data-lv2, and
+# S64datalv2 copies it into /data/mod/lv2 on the first boot of each new image -
+# which is what makes every upgrade path (USB stick, upgrade-over-ssh,
+# upgrade-sdcard, a fresh flash) deliver it. .stamp names the set; S64datalv2
+# does nothing on a boot whose stamp it has already installed, so a bundle
+# deployed by hand stays until the next image.
+#
+# Other pedals are not bundled: users install them from the Pedal Collection.
+PREBUILT_DIR="${BR2_EXTERNAL_LOOPPAD_JACK_PATH}/../prebuilt"
+DATA_LV2="${TARGET}/usr/share/looppad/data-lv2"
+rm -rf "${DATA_LV2}"
+mkdir -p "${DATA_LV2}"
+
+# An aarch64 ELF has e_machine 183 (0xb7) at offset 18. A .so built for the PC
+# loads nowhere and fails silently.
+is_aarch64() {
+	[ "$(od -An -tu2 -j18 -N2 "$1" 2>/dev/null | tr -d ' ')" = 183 ]
+}
+
+data_lv2_add() {    # <bundle dir> <where it came from>
+	bundle="$1"; from="$2"; name="$(basename "${bundle}")"
+	if [ ! -f "${bundle}/manifest.ttl" ]; then
+		echo "post-build: WARNING - ${from}: ${name} has no manifest.ttl, skipped"
+		return
+	fi
+	for so in $(find "${bundle}" -name '*.so'); do
+		if ! is_aarch64 "${so}"; then
+			echo "post-build: WARNING - ${from}: ${so#"${bundle}"/} is not aarch64, ${name} skipped"
+			return
+		fi
+	done
+	if [ -e "${DATA_LV2}/${name}" ]; then
+		echo "post-build: WARNING - ${from}: a second ${name}, skipped"
+		return
+	fi
+	cp -r "${bundle}" "${DATA_LV2}/${name}"
+	echo "post-build: data-lv2: ${name}  (${from})"
+}
+
+data_lv2_add "${PREBUILT_DIR}/lv2lp1.lv2" prebuilt
+
+# The stamp is the content: a rebuild with nothing changed installs nothing.
+# Bundle names follow it, so S64datalv2 can drop one a later image stops shipping.
+# Whatever the modes in this checkout, on the device anyone may read them.
+chmod -R u=rwX,go=rX "${DATA_LV2}"
+data_lv2_n="$(find "${DATA_LV2}" -mindepth 1 -maxdepth 1 -name '*.lv2' -type d | wc -l)"
+if [ "${data_lv2_n}" -gt 0 ]; then
+	(
+		cd "${DATA_LV2}"
+		find . -type f ! -name .stamp -print0 | LC_ALL=C sort -z \
+			| xargs -0 sha256sum | sha256sum | cut -d' ' -f1
+		ls -d *.lv2
+	) > "${DATA_LV2}/.stamp"
+fi
+echo "post-build: ${data_lv2_n} bundles for /data/mod/lv2"
+
+# Renamed in the overlay; an incremental build keeps the old file in the target.
+# S71usbwatch replaced it, and looppad-rollback no longer has --watch.
+rm -f "${TARGET}/etc/init.d/S71rollbackwatch"
+
+# The USB stick upgrader (static armhf, runs here through CONFIG_COMPAT), for
+# looppad-upgrade (stick upgrades to another release: the signature check, raw
+# writes, pad LEDs and the tryboot reboot) and for looppad-rollback on cards
+# migrated from LoopPad_OS. Source: tools/legacy-upgrade.
+LPUPGRADE="${PREBUILT_DIR}/lpupgrade"
+[ -f "${LPUPGRADE}" ] || { echo "post-build: ERROR - ${LPUPGRADE} is missing" >&2; exit 1; }
+install -D -m 0755 "${LPUPGRADE}" "${TARGET}/usr/libexec/lpupgrade"
+echo "post-build: installed /usr/libexec/lpupgrade (stick upgrades and rollback)"
+
 echo "post-build: done"

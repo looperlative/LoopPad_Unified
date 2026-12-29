@@ -1,0 +1,561 @@
+Pedal Collection: window to browse, install and update pedals
+
+A new button in the bottom bar opens the collection published at
+plugins.looperlative.com: picture, description, controls and configuration
+screen of each pedal, with an Install or Update button.
+
+The browser downloads the catalog and the packages, so the LoopPad itself needs
+no internet connection. It passes the three files of a package on to
+POST /collection/install, which checks the signature. All text from the catalog
+is shown as text, never as HTML.
+
+The style is added from js/collection.js because css/main.css is generated and
+cannot be rebuilt here.
+
+--- a/html/index.html
++++ b/html/index.html
+@@ -113,6 +113,8 @@
+         pedalPresetsList: $("#pedal-presets-list"),
+         pedalPresetsOverlay: $("#pedal-presets-list-input"),
+         updateDeviceWindow: $('#cc-device-update-window'),
++        collectionWindow: $('#collection-window'),
++        collectionTrigger: $('#mod-collection'),
+         procStatsWindow: $('#mod-procstats-window'),
+         procStatsOpen: $('#mod-cpu, #mod-ram'),
+         saveBox: $('#save-pedalboard'),
+@@ -300,6 +302,7 @@
+ <script type="text/javascript" src="js/effects.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/cloudplugin.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/mididevices.js?v={{version}}"></script>
++<script type="text/javascript" src="js/collection.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/procstats.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/snapshot.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/hardware.js?v={{version}}"></script>
+@@ -712,6 +715,7 @@
+         <div id="mod-bank" class="icon" data-message="Banks"></div>
+         <div id="mod-file-manager" class="icon" data-message="File Manager"></div>
+         <div id="mod-cloud-plugins" class="icon" data-message="Plugin Store"></div>
++        <div id="mod-collection" class="icon" data-message="Pedal Collection"></div>
+         <div id="banks-saving">Auto saving banks...</div>
+         <div id="mod-update" class="status icon"></div>
+         <div id="mod-status" class="status icon mod-hidden"></div>
+@@ -1057,6 +1061,19 @@
+     </div>
+     <!-- END MOD UPDATE/UPGRADE BOX -->
+ 
++    <!-- PEDAL COLLECTION -->
++    <div id="collection-window" class="mod-hidden">
++        <div class="inner">
++            <header>
++                <h1>Pedal Collection</h1>
++                <input type="search" placeholder="Search pedals" aria-label="Search pedals">
++                <button class="js-close close" aria-label="Close">&times;</button>
++            </header>
++            <div class="js-body"></div>
++        </div>
++    </div>
++    <!-- END PEDAL COLLECTION -->
++
+     <!-- PEDAL CPU BOX -->
+     <div id="mod-procstats-window" class="mod-hidden">
+         <h1>Pedal CPU</h1><span class="js-close close">&times;</span>
+--- a/html/js/collection.js
++++ b/html/js/collection.js
+@@ -0,0 +1,465 @@
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++/*
++ * Pedal Collection window: browse the free pedals at plugins.looperlative.com,
++ * and install or update them.
++ *
++ * THIS BROWSER DOES THE DOWNLOADING, not the LoopPad, which is often on a
++ * network of its own with no way out. The catalog, pictures and packages come
++ * straight from the server; a package is then handed to /collection/install.
++ *
++ * NOTHING HERE HAS TO BE TRUSTED. The LoopPad checks the package's signature
++ * itself (mod/pedal_collection.py). What this file does take care of is that
++ * text from the catalog is only ever shown as text, that links and paths have
++ * the form they should, and that the package is the one the page described.
++ */
++
++var COLLECTION_URL = 'https://plugins.looperlative.com/'
++var COLLECTION_FORMAT = 1
++
++/*
++ * Injected from here because html/css/main.css is a minified build that cannot
++ * be rebuilt from this tree; see injectProcStatsStyle() in procstats.js. As
++ * there, no 'display' on the window itself: $.fn.window sets it inline.
++ */
++function injectCollectionStyle () {
++    if ($('#collection-style').length) {
++        return
++    }
++    // A pedal with an arrow coming down into it
++    var icon = function (color) {
++        return 'url("data:image/svg+xml,' + encodeURIComponent(
++            '<svg xmlns="http://www.w3.org/2000/svg" width="45" height="45" fill="none" stroke="' +
++            color + '" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' +
++            '<path d="M18 17h-3v17h15V17h-3"/><path d="M22.500 10v13m-4-4l4 4l4-4"/>' +
++            '<path d="M20 29.500h5"/></svg>') + '")'
++    }
++    $('<style id="collection-style">').text([
++        '#main-menu #mod-collection { background: ' + icon('#999') + ' no-repeat; }',
++        '#main-menu #mod-collection:hover, #main-menu #mod-collection.selected {',
++        '  background: #000 ' + icon('#fff') + ' no-repeat;',
++        '}',
++        '#collection-window {',
++        '  position: fixed; top: 0; left: 0; right: 0; bottom: 45px; z-index: 1000;',
++        '  background: #111; color: #ddd; overflow-y: auto; font-size: 14px; line-height: 1.5;',
++        '}',
++        '#collection-window .inner { max-width: 1100px; margin: 0 auto; padding: 20px 24px 40px; }',
++        '#collection-window header {',
++        '  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 24px; margin-bottom: 20px;',
++        '}',
++        '#collection-window h1 {',
++        '  flex: 1 1 auto; margin: 0; float: none; font-size: 26px; line-height: 1.3; color: #fff;',
++        '}',
++        '#collection-window input[type=search] {',
++        '  width: 240px; max-width: 100%; height: 36px; margin: 0; padding: 0 12px;',
++        '  background: #222; color: #fff; border: 1px solid #555; border-radius: 4px;',
++        '  box-sizing: border-box; font-size: 14px;',
++        '}',
++        '#collection-window .close {',
++        '  float: none; padding: 0 6px; background: none; border: 0; opacity: 1;',
++        '  font-size: 28px; line-height: 1; color: #fff; cursor: pointer; text-shadow: none;',
++        '}',
++        '#collection-window .list {',
++        '  display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 16px;',
++        '}',
++        '#collection-window .card {',
++        '  display: flex; flex-direction: column; align-items: center; padding: 18px 12px 14px;',
++        '  background: #1c1c1c; border: 1px solid #333; border-radius: 6px; cursor: pointer;',
++        '  color: inherit; font: inherit; text-align: center;',
++        '}',
++        '#collection-window .card:hover { background: #262626; border-color: #883996; }',
++        '#collection-window .card img { height: 170px; max-width: 100%; object-fit: contain; }',
++        '#collection-window .card .name { margin-top: 12px; color: #fff; font-size: 16px; }',
++        '#collection-window .dim { color: #999; }',
++        '#collection-window .state { font-size: 13px; color: #999; }',
++        '#collection-window .state.update { color: #d28be0; }',
++        '#collection-window :focus-visible { outline: 2px solid #d28be0; outline-offset: 2px; }',
++        '#collection-window .action {',
++        '  height: 40px; padding: 0 22px; background: #883996; color: #fff; border: 0;',
++        '  border-radius: 4px; font-size: 15px; cursor: pointer;',
++        '}',
++        '#collection-window .action:hover { background: #9c45ab; }',
++        '#collection-window .action:disabled { background: #333; color: #aaa; cursor: default; }',
++        '#collection-window .plain {',
++        '  padding: 0; background: none; border: 0; color: #d28be0; font: inherit; cursor: pointer;',
++        '}',
++        '#collection-window .get {',
++        '  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 16px 0;',
++        '}',
++        '#collection-window .message.bad { color: #ff9a8a; }',
++        '#collection-window .overview { display: flex; flex-wrap: wrap; gap: 24px 40px;',
++        '  margin: 18px 0 0; }',
++        '#collection-window .overview .pedal {',
++        '  flex: 0 0 auto; max-width: 100%; max-height: 420px; object-fit: contain;',
++        '}',
++        '#collection-window .overview .about { flex: 1 1 340px; min-width: 0; }',
++        '#collection-window h2 { margin: 0; font-size: 24px; line-height: 1.3; color: #fff; }',
++        '#collection-window h3 { margin: 28px 0 8px; font-size: 17px; line-height: 1.3; color: #fff; }',
++        '#collection-window .config { display: block; max-width: 100%; max-height: 420px; }',
++        '#collection-window .scroll { overflow-x: auto; }',
++        '#collection-window table { border-collapse: collapse; }',
++        '#collection-window th { font-weight: normal; color: #999; }',
++        '#collection-window th, #collection-window td {',
++        '  padding: 6px 24px 6px 0; text-align: left; vertical-align: top;',
++        '}',
++        '#collection-window td:first-child { color: #fff; white-space: nowrap; }',
++        '#collection-window tr + tr { border-top: 1px solid #2a2a2a; }',
++        '#collection-window a { color: #d28be0; }',
++        ''
++    ].join('\n')).appendTo($('head'))
++}
++
++function CollectionWindow (options) {
++    var self = this
++
++    options = $.extend({
++        window: $('<div>'),
++        trigger: $('<div>'),
++        windowManager: undefined
++    }, options)
++
++    injectCollectionStyle()
++
++    var root = options.window
++    var body = root.find('.js-body')
++    var search = root.find('input[type=search]')
++
++    var pedals = null       // the catalog
++    var device = null       // /collection/status
++    var installed = {}      // plugin URI -> [minor, micro]
++    var showing = null      // the pedal whose page is open
++    var busy = null         // the pedal being installed, and what is happening to it
++    var messages = {}       // pedal id -> {text, bad}, the outcome of the last try
++    var loads = 0
++
++    root.window({
++        windowManager: options.windowManager,
++        trigger: options.trigger,
++        isMainWindow: true,
++        windowName: 'Pedal Collection',
++        open: function () {
++            showing = null
++            messages = {}
++            search.val('')
++            self.load()
++        }
++    })
++
++    var number = function (version) {
++        return version.split('.').map(Number)
++    }
++
++    var compare = function (a, b) {
++        return a[0] - b[0] || a[1] - b[1]
++    }
++
++    var get = function (url, how, seconds) {
++        var abort = new AbortController()
++        var timer = setTimeout(function () { abort.abort() }, seconds * 1000)
++        return fetch(url, { signal: abort.signal, credentials: 'omit' }).then(function (resp) {
++            if (! resp.ok) {
++                throw new Error(url + ': ' + resp.status)
++            }
++            return resp[how]()
++        }).finally(function () {
++            clearTimeout(timer)
++        })
++    }
++
++    // Entries this version cannot make sense of are left out, not guessed at.
++    var usable = function (p) {
++        return p && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(p.id) && /^[0-9]+\.[0-9]+$/.test(p.version) &&
++            p.path === 'pedals/' + p.id + '/' + p.version + '/' && typeof p.name === 'string' &&
++            Array.isArray(p.uris) && p.uris.length > 0 && Array.isArray(p.boards) &&
++            Array.isArray(p.category) && Array.isArray(p.controls)
++    }
++
++    // ---------------------------------------------------------------- loading
++
++    this.load = function () {
++        var load = ++loads
++        if (pedals === null) {
++            say('Loading the collection…')
++        } else {
++            render()
++        }
++
++        var catalog = get(COLLECTION_URL + 'catalog.json', 'json', 20).then(function (found) {
++            if (found.format !== COLLECTION_FORMAT || ! Array.isArray(found.pedals)) {
++                throw { text: 'The collection has a newer format than this LoopPad understands. ' +
++                              'Update the LoopPad to see it.' }
++            }
++            return found.pedals.filter(usable).sort(function (a, b) {
++                return a.name.localeCompare(b.name)
++            })
++        }, function () {
++            throw { text: 'Could not reach plugins.looperlative.com. The pedals are downloaded by ' +
++                          'this computer, tablet or phone, so it needs to be on the internet as ' +
++                          'well as connected to the LoopPad.' }
++        })
++
++        Promise.all([catalog, get('/collection/status', 'json', 10)]).then(function (got) {
++            return whatIsInstalled(got[0]).then(function (versions) {
++                if (load === loads) {
++                    pedals = got[0]
++                    device = got[1]
++                    installed = versions
++                    render()
++                }
++            })
++        }).catch(function (err) {
++            if (load === loads) {
++                pedals = null
++                say(err.text || 'The LoopPad did not answer.', true)
++            }
++        })
++    }
++
++    // Asks about the plugins themselves, so that a pedal that came with the
++    // LoopPad counts as installed too.
++    var whatIsInstalled = function (list) {
++        var uris = [].concat.apply([], list.map(function (p) { return p.uris }))
++        return Promise.resolve($.ajax({
++            url: '/effect/bulk/',
++            method: 'POST',
++            contentType: 'application/json; charset=utf-8',
++            data: JSON.stringify(uris),
++            dataType: 'json',
++            cache: false,
++            timeout: 10000
++        })).then(function (found) {
++            var versions = {}
++            Object.keys(found).forEach(function (uri) {
++                versions[uri] = [found[uri].minorVersion || 0, found[uri].microVersion || 0]
++            })
++            return versions
++        })
++    }
++
++    // What can be done with a pedal: {label, button, can, kind}
++    var state = function (p) {
++        var have = null
++        p.uris.forEach(function (uri) {
++            if (installed[uri] && (! have || compare(installed[uri], have) > 0)) {
++                have = installed[uri]
++            }
++        })
++        if (have && compare(have, number(p.version)) >= 0) {
++            return { label: 'Installed', button: 'Installed', can: false, kind: 'installed' }
++        }
++        if (p.boards.indexOf(device.board) < 0) {
++            return { label: 'Not for this LoopPad', button: 'Not for this LoopPad', can: false }
++        }
++        if (p.min_collection > device.collection) {
++            return { label: 'Needs newer LoopPad software', button: 'Update the LoopPad first', can: false }
++        }
++        if (have) {
++            return { label: 'Update available', button: 'Update', can: true, kind: 'update',
++                     from: have.join('.') }
++        }
++        return { label: 'Not installed', button: 'Install', can: true }
++    }
++
++    // ------------------------------------------------------------- installing
++
++    var install = function (p) {
++        if (busy) {
++            return
++        }
++        var updating = state(p).kind === 'update'
++        var step = function (text) {
++            busy = { id: p.id, text: text }
++            render()
++        }
++        delete messages[p.id]
++        step('Downloading…')
++
++        var files = ['package.json', 'package.sig', 'package.tar.gz'].map(function (name) {
++            return get(COLLECTION_URL + p.path + name, 'blob', 180)
++        })
++        Promise.all(files).then(function (got) {
++            return got[0].text().then(function (text) {
++                var info = JSON.parse(text)
++                if (info.id !== p.id || info.version !== p.version) {
++                    throw new Error('not the pedal in the catalog')
++                }
++                var form = new FormData()
++                form.append('info', got[0], 'package.json')
++                form.append('signature', got[1], 'package.sig')
++                form.append('package', got[2], 'package.tar.gz')
++                return form
++            })
++        }).catch(function () {
++            throw { text: 'The download did not work. Check this computer’s internet connection ' +
++                          'and try again.' }
++        }).then(function (form) {
++            step('Installing…')
++            return Promise.resolve($.ajax({
++                url: '/collection/install',
++                method: 'POST',
++                data: form,
++                processData: false,
++                contentType: false,
++                dataType: 'json',
++                timeout: 120000
++            })).catch(function () {
++                throw { text: 'The LoopPad did not answer. Reload this page to see whether the ' +
++                              'pedal was installed.' }
++            })
++        }).then(function (resp) {
++            if (! resp.ok) {
++                throw { text: resp.error }
++            }
++            p.uris.forEach(function (uri) {
++                installed[uri] = number(p.version)
++            })
++            messages[p.id] = { text: (updating ? 'Updated to version ' + p.version + '.' : 'Installed.') +
++                                     ' You will find it with the other pedals, under ' +
++                                     (p.category[0] || 'All') + '.' }
++        }).catch(function (err) {
++            messages[p.id] = { text: err.text || 'Something went wrong. Try again.', bad: true }
++        }).then(function () {
++            busy = null
++            render()
++        })
++    }
++
++    // ---------------------------------------------------------------- drawing
++    // Built as nodes with .text(), never as HTML: the catalog comes from outside.
++
++    var say = function (text, bad) {
++        body.empty().append($('<p class="message" role="status">').toggleClass('bad', !! bad).text(text))
++        if (bad) {
++            body.append($('<button class="action">').text('Try again').click(function () {
++                self.load()
++            }))
++        }
++    }
++
++    var picture = function (p, name, alt) {
++        return $('<img>').attr({ src: COLLECTION_URL + p.path + name, alt: alt })
++    }
++
++    var render = function () {
++        if (pedals === null) {
++            return
++        }
++        search.toggle(! showing)
++        if (showing) {
++            renderPedal(showing)
++        } else {
++            renderList()
++        }
++    }
++
++    var renderList = function () {
++        var words = search.val().toLowerCase().split(/\s+/)
++        var found = pedals.filter(function (p) {
++            var text = [p.name, p.brand, p.description].concat(p.category).join(' ').toLowerCase()
++            return words.every(function (word) { return text.indexOf(word) >= 0 })
++        })
++        if (found.length === 0) {
++            say(pedals.length ? 'No pedals match your search.' : 'There are no pedals here yet.')
++            return
++        }
++        var list = $('<div class="list">')
++        found.forEach(function (p) {
++            var s = state(p)
++            $('<button class="card">').append(
++                picture(p, 'thumb.png', ''),
++                $('<span class="name">').text(p.label || p.name),
++                $('<span class="dim">').text(p.category.join(', ')),
++                $('<span class="state">').addClass(s.kind || '').text(
++                    busy && busy.id === p.id ? busy.text : s.label)
++            ).click(function () {
++                showing = p
++                render()
++                root.scrollTop(0)
++                body.find('.js-back').focus()
++            }).appendTo(list)
++        })
++        body.empty().append(list)
++    }
++
++    var range = function (c) {
++        if (c.choices && c.choices.length) {
++            return c.choices.join(', ')
++        }
++        if (c.type === 'toggled') {
++            return 'Off, On'
++        }
++        if (c.type === 'trigger') {
++            return 'Press'
++        }
++        var show = function (value) {
++            return String(Math.round(value * 1000) / 1000)
++        }
++        return show(c.minimum) + ' to ' + show(c.maximum) + (c.unit ? ' ' + c.unit : '')
++    }
++
++    var renderPedal = function (p) {
++        var s = state(p)
++        var working = busy && busy.id === p.id
++        var message = messages[p.id]
++        var hadFocus = document.activeElement
++
++        var button = $('<button class="action js-install">')
++            .text(working ? busy.text : s.button)
++            .prop('disabled', ! s.can || !! busy)
++            .click(function () { install(p) })
++
++        var about = $('<div class="about">').append(
++            $('<h2>').text(p.name),
++            $('<div class="dim">').text([p.category.join(', '), 'version ' + p.version]
++                .concat(p.stability && p.stability !== 'stable' ? [p.stability] : [])
++                .concat(s.from ? ['you have ' + s.from] : []).join(' · ')),
++            $('<div class="get">').append(
++                button,
++                $('<span class="message" role="status">').toggleClass('bad', !! (message && message.bad))
++                    .text(message ? message.text : '')),
++            $('<p>').text(p.description || ''),
++            $('<h3>').text('Configuration screen'),
++            picture(p, 'config.png', 'The configuration screen of ' + p.name).addClass('config'))
++
++        var page = $('<div>').append(
++            $('<button class="plain js-back">').text('‹ All pedals').click(function () {
++                showing = null
++                render()
++            }),
++            $('<div class="overview">').append(
++                picture(p, 'pedal.png', p.name).addClass('pedal'), about))
++
++        if (p.controls.length) {
++            var explained = p.controls.some(function (c) { return c.comment })
++            var row = function (tag, name, settings, comment) {
++                return $('<tr>').append($(tag).text(name), $(tag).text(settings),
++                                        explained ? $(tag).text(comment || '') : null)
++            }
++            var table = $('<table>').append(row('<th>', 'Control', 'Settings', 'What it does'))
++            p.controls.forEach(function (c) {
++                table.append(row('<td>', c.name, range(c), c.comment))
++            })
++            page.append($('<h3>').text('Controls'), $('<div class="scroll">').append(table))
++        }
++
++        var legal = $('<p class="dim">').css('margin-top', 28)
++            .text([p.author, 'License: ' + String(p.license || '').split('/').pop()]
++                .filter(Boolean).join(' · '))
++        if (/^https:\/\/[A-Za-z0-9.-]+\/[A-Za-z0-9._\/-]*$/.test(p.source)) {
++            legal.append(' · ', $('<a target="_blank" rel="noopener noreferrer">')
++                .attr('href', p.source + (/^[0-9a-f]{40}$/.test(p.source_commit)
++                    ? '/tree/' + p.source_commit : ''))
++                .text('Source code'))
++        }
++        page.append(legal)
++
++        // Redrawn at every step of an install: do not lose a keyboard user's place.
++        var refocus = $(hadFocus).closest(body).length > 0
++        body.empty().append(page)
++        if (refocus) {
++            (button.prop('disabled') ? body.find('.js-back') : button).focus()
++        }
++    }
++
++    search.on('input', render)
++}
+--- a/html/js/desktop.js
++++ b/html/js/desktop.js
+@@ -16,6 +16,8 @@
+         pedalPresetsList: $('<div>'),
+         pedalPresetsOverlay: $('<div>'),
+         updateDeviceWindow: $('<div>'),
++        collectionWindow: $('<div>'),
++        collectionTrigger: $('<div>'),
+         procStatsWindow: $('<div>'),
+         procStatsOpen: $('<div>'),
+         saveBox: $('<div>'),
+@@ -137,6 +139,12 @@
+         midiPortsList: elements.midiPortsList,
+     })
+ 
++    this.collection = new CollectionWindow({
++        window: elements.collectionWindow,
++        trigger: elements.collectionTrigger,
++        windowManager: this.windowManager,
++    })
++
+     // The CPU and RAM bars in the bottom bar open the per-pedal CPU list.
+     // Note this is NOT #mod-cpu-stats, the GHz/degC badge next to them, which
+     // already has a click handler of its own that cycles the CPU frequency.
+@@ -1322,6 +1330,7 @@
+     elements.pedalboardBoxTrigger.statusTooltip()
+     elements.bankBoxTrigger.statusTooltip()
+     elements.cloudPluginBoxTrigger.statusTooltip()
++    elements.collectionTrigger.statusTooltip()
+     elements.fileManagerBoxTrigger.statusTooltip()
+ 
+     this.upgradeWindow = elements.upgradeWindow.upgradeWindow({

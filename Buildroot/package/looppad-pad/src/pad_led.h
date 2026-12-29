@@ -1,6 +1,10 @@
 /*
- * Copied verbatim from ~/Sources/jacklp1/include/pad_led.h. See the note at the
- * top of pad_led.c before editing either file.
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
+ * Copied verbatim from pusalp1. See the note at the top of pad_led.c before editing either file.
  */
 
 #ifndef PAD_LED_H
@@ -75,6 +79,13 @@ int pad_register_button_handler(int col, int row, pad_button_callback callback);
  * @return 0 on success, negative value on error
  */
 uint32_t pad_read_init_buttons(void);
+
+/**
+ * @brief Ignore presses and releases of these buttons until each is released
+ * @param physical_mask Physical bits (row + col * 4), as pad_read_init_buttons()
+ * @return 0 on success, -1 if called after pad_led_start()
+ */
+int pad_ignore_until_released(uint32_t physical_mask);
 int pad_set_rotation(int rotation);
 
 /**

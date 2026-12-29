@@ -1,0 +1,76 @@
+#!/bin/sh
+# looppad-parts - which partition is what on this card.
+#
+#   looppad-parts DATA|SLOT_A|SLOT_B     print e.g. /dev/mmcblk0p4
+#   looppad-parts slot A|B               same as SLOT_A / SLOT_B
+#   looppad-parts CMDLINE                the cmdline.txt the firmware reads,
+#                                        e.g. /boot/slots/B/cmdline.txt
+#   looppad-parts tryboot                exit 0 if THIS boot is a one-time
+#                                        tryboot (the firmware says so)
+#
+# Two layouts boot this image:
+#
+#   freshly flashed   p1 boot  p2 slot A  p3 slot B  p4 data      (genimage.cfg)
+#   migrated from     p1 boot  p2 slot A  p3 data    p4 slot B
+#   LoopPad_OS
+#
+# On a migrated card /data stays where LoopPad_OS put it - p3 - so not one byte
+# of the owner's loops, settings or licence is moved, and slot B goes in the
+# 512 MB LoopPad_OS left free at the end of the card. The upgrader records that
+# in /boot/looppad-parts.txt. No file means the freshly flashed layout.
+#
+# The file is FAT and editable from a PC, so it is parsed, never sourced: only
+# lines of the exact form KEY=/dev/mmcblk0pN count.
+
+PARTS_FILE="${LOOPPAD_PARTS_FILE:-/boot/looppad-parts.txt}"
+BOOT="${LOOPPAD_BOOT_DIR:-/boot}"
+TRYBOOT_NODE="${LOOPPAD_TRYBOOT_NODE:-/proc/device-tree/chosen/bootloader/tryboot}"
+
+# The firmware sets chosen/bootloader/tryboot to 1 (a big-endian u32) when it
+# booted from tryboot.txt.
+is_tryboot() {
+    [ "$(od -An -tx1 "${TRYBOOT_NODE}" 2>/dev/null | tr -d ' \n')" = "00000001" ]
+}
+
+# A card migrated from LoopPad_OS boots this OS through os_prefix=slots/B/
+# (tryboot.txt for the first boot, config.txt after): kernel, DTB, overlays and
+# cmdline.txt all come from that directory, and the cmdline.txt in the boot
+# root is LoopPad_OS's own, which must not be touched. A freshly flashed card
+# has no os_prefix: the root copies are the live ones.
+cmdline_path() {
+    cfg="${BOOT}/config.txt"
+    is_tryboot && [ -f "${BOOT}/tryboot.txt" ] && cfg="${BOOT}/tryboot.txt"
+    prefix=$(sed -n 's|^os_prefix=\([A-Za-z0-9_/.-]*\)[[:space:]]*$|\1|p' "${cfg}" 2>/dev/null \
+        | tr -d '\r' | tail -n1)
+    case "${prefix}" in
+        *..*) prefix="" ;;
+    esac
+    echo "${BOOT}/${prefix}cmdline.txt"
+}
+
+default_for() {
+    case "$1" in
+        DATA)   echo /dev/mmcblk0p4 ;;
+        SLOT_A) echo /dev/mmcblk0p2 ;;
+        SLOT_B) echo /dev/mmcblk0p3 ;;
+    esac
+}
+
+lookup() {
+    v=$(sed -n "s|^$1=\(/dev/mmcblk0p[1-4]\)[[:space:]]*\$|\1|p" "${PARTS_FILE}" 2>/dev/null \
+        | tr -d '\r' | head -n1)
+    [ -n "${v}" ] && echo "${v}" || default_for "$1"
+}
+
+case "$1" in
+    DATA|SLOT_A|SLOT_B) lookup "$1" ;;
+    CMDLINE) cmdline_path ;;
+    tryboot) is_tryboot ;;
+    slot)
+        case "$2" in
+            A|B) lookup "SLOT_$2" ;;
+            *) echo "usage: looppad-parts slot A|B" >&2; exit 2 ;;
+        esac
+        ;;
+    *) echo "usage: looppad-parts DATA|SLOT_A|SLOT_B|slot A|B|CMDLINE|tryboot" >&2; exit 2 ;;
+esac

@@ -1,0 +1,37 @@
+From: LoopPad_Jack
+Subject: [PATCH] transport: drop the Ableton Link sync mode, which cannot work here
+
+The Sync Mode selector offers Internal, MIDI and Ableton Link. Two of those
+work. Link needs mod-host to have been built against hylia, and there is no
+hylia package in this image, so effects_transport_sync_mode() takes the
+
+    #ifndef HAVE_HYLIA
+        return ERR_ABLETON_LINK_UNAVAILABLE;
+
+path and answers -402 to every request.
+
+Nothing surfaces that. mod-ui's set_sync_mode() has already set
+self.transport_sync = "link" and stored transportSource in the user profile
+before the reply comes back, and the reply is not checked, so the widget lights
+up, the choice survives a reboot, and the tempo simply never syncs to anything.
+The only way to find out is to notice that a feature you selected does nothing.
+
+Two working choices beat two working choices and a trap, so remove the entry.
+The value is left alone everywhere else - host.py still understands "link", and
+a profile that already has transportSource=2 from before this patch keeps
+loading without complaint - so if hylia is ever packaged, restoring this one
+line is the whole change.
+
+Upstream-Status: Inappropriate [depends on how this image is configured]
+
+---
+--- a/html/index.html
++++ b/html/index.html
+@@ -1076,7 +1076,6 @@
+                         <div class="mod-midi-icon" mod-sync-mode="midi_clock_slave">
+                           MIDI
+                         </div>
+-                        <div mod-sync-mode="link">Ableton&trade; Link</div>
+                     </div>
+                 </div>
+ 

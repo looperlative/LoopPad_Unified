@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * The serial link padd presents to mod-ui, and the framing of the MOD HMI
  * protocol that runs over it.
  */

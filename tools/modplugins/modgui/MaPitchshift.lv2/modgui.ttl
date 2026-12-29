@@ -1,0 +1,47 @@
+@prefix modgui: <http://moddevices.com/ns/modgui#> .
+@prefix lv2:    <http://lv2plug.in/ns/lv2core#> .
+
+# Hand-written; mod-lv2-data ships MaPitchshift without a modgui. Overlaid onto
+# the staged bundle by build-dpf.sh. Same pedal family as MVerb, the other
+# DISTRHO bundle in this build, so the two look like they belong together.
+#
+# lv2:index below is the index among the plugin's CONTROL ports, 0-based - not
+# the lv2:index from MaPitchshift_dsp.ttl, where the same four ports are 3..6
+# behind one audio in and two audio out. Getting this wrong silently mislabels
+# the knobs rather than failing.
+#
+# The DSP TTL names the ports in lower case ("blur", "window", ...), which is
+# also what the generic slider view shows. These lv2:name overrides are the only
+# place they get presentable names.
+
+<http://distrho.sf.net/plugins/MaPitchshift>
+    modgui:gui [
+        modgui:resourcesDirectory <modgui> ;
+        modgui:iconTemplate <modgui/icon-mapitchshift.html> ;
+        modgui:stylesheet <modgui/stylesheet-mapitchshift.css> ;
+        modgui:screenshot <modgui/screenshot-mapitchshift.png> ;
+        modgui:thumbnail <modgui/thumbnail-mapitchshift.png> ;
+        modgui:brand "DISTRHO" ;
+        modgui:label "MaPitchshift" ;
+        modgui:model "japanese" ;
+        modgui:panel "4-knobs" ;
+        modgui:color "petrol" ;
+        modgui:knob "yellow" ;
+        modgui:port [
+            lv2:index 0 ;
+            lv2:symbol "blur" ;
+            lv2:name "Blur" ;
+        ] , [
+            lv2:index 1 ;
+            lv2:symbol "window" ;
+            lv2:name "Window" ;
+        ] , [
+            lv2:index 2 ;
+            lv2:symbol "ratio" ;
+            lv2:name "Ratio" ;
+        ] , [
+            lv2:index 3 ;
+            lv2:symbol "xfade" ;
+            lv2:name "Xfade" ;
+        ] ;
+    ] .

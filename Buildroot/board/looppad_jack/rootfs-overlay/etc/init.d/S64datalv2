@@ -1,0 +1,93 @@
+#!/bin/sh
+# Install the Looperlative LV2 bundles this image carries into /data/mod/lv2.
+#
+# lv2lp1 lives on /data, not in /usr/lib/lv2 - see post-build.sh. The image
+# keeps its released build in /usr/share/looppad/data-lv2, outside LV2_PATH, and
+# this puts it in place on the first boot of each new image. That is the whole
+# upgrade step for it, whichever way the image arrived.
+#
+# /usr/share/looppad/data-lv2/.stamp: a hash of the set, then one bundle name
+# per line. A copy in /data/mod/lv2 records what was last installed:
+#   - same hash: nothing to do. So a bundle put there by deploy_lv2.sh or by
+#     hand stays until the next image, not the next boot.
+#   - different: every shipped bundle is replaced whole. Nothing else in
+#     /data/mod/lv2 is touched: mod-ui saves user presets there as bundles, and
+#     pedals that an earlier image shipped stay, because pedalboards use them.
+#     Those are updated from the Pedal Collection now.
+#   - a pedal the user installed from the Pedal Collection (mod-ui leaves
+#     .looppad-collection in it) is theirs: it is replaced only by a
+#     newer version.
+#
+# Runs before S65modhost, which reads LV2_PATH once at start, and in either
+# run mode: the files cost nothing in pusa mode and are ready for jack mode.
+
+[ "$1" = "start" ] || exit 0
+
+SRC=/usr/share/looppad/data-lv2
+DST=/data/mod/lv2
+STAMP="${DST}/.looppad-data-lv2"
+# Same filesystem as DST, so the final mv is a rename, but not in LV2_PATH:
+# a half-copied bundle left by a power cut is never seen by lilv.
+WORK=/data/mod/.data-lv2-work
+
+MARKER=.looppad-collection
+
+# <minorVersion> or <microVersion> of a bundle, 0 if it does not say.
+lv2_version() {     # <bundle> <minor|micro>
+    v="$(cat "$1"/*.ttl 2>/dev/null | grep -o "lv2:$2Version  *[0-9][0-9]*" \
+        | head -1 | grep -o '[0-9][0-9]*$')"
+    echo "${v:-0}"
+}
+
+# True if the user's copy from the Pedal Collection is as new as this image's.
+keep_collection() { # <installed bundle> <bundle in the image>
+    [ -f "$1/${MARKER}" ] || return 1
+    ours="$(lv2_version "$1" minor)"; theirs="$(lv2_version "$2" minor)"
+    [ "${ours}" -eq "${theirs}" ] || { [ "${ours}" -gt "${theirs}" ]; return; }
+    [ "$(lv2_version "$1" micro)" -ge "$(lv2_version "$2" micro)" ]
+}
+
+log() { echo "datalv2: $*"; logger -t datalv2 "$*" 2>/dev/null || true; }
+
+[ -f "${SRC}/.stamp" ] || exit 0
+mountpoint -q /data || { log "/data not mounted, not installing"; exit 0; }
+
+want="$(head -1 "${SRC}/.stamp")"
+have="$(head -1 "${STAMP}" 2>/dev/null)"
+[ "${want}" = "${have}" ] && exit 0
+
+log "installing LV2 bundles into ${DST}"
+rm -rf "${WORK}"
+mkdir -p "${DST}" "${WORK}" || { log "cannot create ${DST}"; exit 0; }
+
+fail=0
+for b in "${SRC}"/*.lv2; do
+    [ -d "${b}" ] || continue
+    n="$(basename "${b}")"
+    if keep_collection "${DST}/${n}" "${b}"; then
+        log "  ${n}: keeping the one from the Pedal Collection"
+        continue
+    fi
+    if ! cp -a "${b}" "${WORK}/${n}"; then
+        log "copying ${n} failed (is /data full?)"
+        rm -rf "${WORK:?}/${n}"
+        fail=1
+        continue
+    fi
+    [ -e "${DST}/${n}" ] && mv "${DST}/${n}" "${WORK}/${n}.old"
+    mv "${WORK}/${n}" "${DST}/${n}"
+    rm -rf "${WORK:?}/${n}.old"
+    log "  ${n}"
+done
+
+rm -rf "${WORK}"
+sync
+
+# Only a complete install is recorded, so a failed one is retried next boot.
+if [ "${fail}" -eq 0 ]; then
+    cp "${SRC}/.stamp" "${STAMP}.tmp" && mv -f "${STAMP}.tmp" "${STAMP}"
+    sync
+else
+    log "incomplete; will try again on the next boot"
+fi
+exit 0

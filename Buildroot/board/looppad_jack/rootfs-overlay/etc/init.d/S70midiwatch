@@ -1,0 +1,49 @@
+#!/bin/sh
+# midi-usb-watchdog - reset a USB MIDI device whose output endpoint has wedged.
+#
+# See /usr/bin/midi-usb-watchdog for what "wedged" means and why this exists.
+# The short version: an APC mini mk2 stopped draining its USB bulk OUT endpoint
+# after some hours, with a full rawmidi buffer, a frozen Tx counter and not one
+# USB error logged. Only a replug cleared it. This does the replug in software.
+#
+# STARTS AFTER jackd (S60jackd), and that ordering is deliberate rather than
+# incidental: the snapshot it writes when it trips runs jack_lsp, and the whole
+# point of the snapshot is to record what the graph looked like at the moment
+# something stopped. It does not depend on jackd to do its job, though - the
+# detection reads /proc/asound only, so it works even if jackd never came up.
+#
+# Cheap to leave running: one awk pass over /proc/asound/card*/midi* every 5
+# seconds, and nothing at all until a device actually stops draining.
+#
+# To watch it work, or to test the reset path without waiting for a real wedge:
+#
+#     tail -f /data/midiwatch.log
+#     /etc/init.d/S70midiwatch stop
+#     echo 1-1.1 > /sys/bus/usb/drivers/usb/unbind   # then bind, by hand
+
+DAEMON="/usr/bin/midi-usb-watchdog"
+PIDFILE="/run/midiwatch.pid"
+
+case "$1" in
+    start)
+        [ -x "${DAEMON}" ] || { echo "midiwatch: ${DAEMON} missing"; exit 1; }
+        echo "Starting midi-usb-watchdog..."
+        start-stop-daemon -S -b -m -p "${PIDFILE}" -x "${DAEMON}"
+        ;;
+    stop)
+        echo "Stopping midi-usb-watchdog..."
+        start-stop-daemon -K -p "${PIDFILE}" 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+    restart)
+        "$0" stop; sleep 1; "$0" start ;;
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat ${PIDFILE})" 2>/dev/null; then
+            echo "midi-usb-watchdog running (PID $(cat ${PIDFILE}))"
+        else
+            echo "midi-usb-watchdog not running"
+        fi
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac

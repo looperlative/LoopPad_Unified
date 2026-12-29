@@ -1,0 +1,1296 @@
+{
+ "http://distrho.sf.net/plugins/3BandEQ": {
+  "bundle": "3BandEQ.lv2",
+  "slug": "3bandeq",
+  "name": "3 Band EQ",
+  "brand": "DISTRHO",
+  "theme": "green",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "low", "title": "Low"},
+    {"symbol": "mid", "title": "Mid"},
+    {"symbol": "high", "title": "High"}],
+   [{"symbol": "master", "title": "Master"},
+    {"symbol": "low_mid", "title": "Low-Mid"},
+    {"symbol": "mid_high", "title": "Mid-High"}]]
+ },
+ "http://distrho.sf.net/plugins/3BandSplitter": {
+  "bundle": "3BandSplitter.lv2",
+  "slug": "3bandsplitter",
+  "name": "3 Band Splitter",
+  "brand": "DISTRHO",
+  "theme": "green",
+  "jacks": 6,
+  "rows": [
+   [{"symbol": "low", "title": "Low"},
+    {"symbol": "mid", "title": "Mid"},
+    {"symbol": "high", "title": "High"}],
+   [{"symbol": "master", "title": "Master"},
+    {"symbol": "low_mid", "title": "Low-Mid"},
+    {"symbol": "mid_high", "title": "Mid-High"}]]
+ },
+ "http://distrho.sf.net/plugins/MaBitcrush": {
+  "bundle": "MaBitcrush.lv2",
+  "slug": "mabitcrush",
+  "name": "MaBitcrush",
+  "brand": "DISTRHO",
+  "theme": "red",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "resolution", "title": "Resolution"}]]
+ },
+ "http://distrho.sf.net/plugins/MaFreeverb": {
+  "bundle": "MaFreeverb.lv2",
+  "slug": "mafreeverb",
+  "name": "MaFreeverb",
+  "brand": "DISTRHO",
+  "theme": "violet",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "fb2", "title": "Feedback 2"},
+    {"symbol": "damp", "title": "Damping"},
+    {"symbol": "fb1", "title": "Feedback 1"},
+    {"symbol": "spread", "title": "Spread"}]]
+ },
+ "http://distrho.sf.net/plugins/MaGigaverb": {
+  "bundle": "MaGigaverb.lv2",
+  "slug": "magigaverb",
+  "name": "MaGigaverb",
+  "brand": "DISTRHO",
+  "theme": "violet",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "damping", "title": "Damping"},
+    {"symbol": "revtime", "title": "Reverb time"},
+    {"symbol": "roomsize", "title": "Room size"},
+    {"symbol": "spread", "title": "Spread"}],
+   [{"symbol": "bandwidth", "title": "Bandwidth"},
+    {"symbol": "tail", "title": "Tail"},
+    {"symbol": "dry", "title": "Dry"},
+    {"symbol": "early", "title": "Early"}]]
+ },
+ "http://lv2plug.in/plugins/eg-amp": {
+  "bundle": "eg-amp.lv2",
+  "slug": "eg-amp",
+  "name": "Simple Amplifier",
+  "brand": "LV2",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "gain", "title": "Gain"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/alaw": {
+  "bundle": "a_law-swh.lv2",
+  "slug": "alaw",
+  "name": "A-Law Compressor",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/alias": {
+  "bundle": "alias-swh.lv2",
+  "slug": "alias",
+  "name": "Aliasing",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "level", "title": "Aliasing level"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/allpass_c": {
+  "bundle": "allpass-swh.lv2",
+  "slug": "allpass_c",
+  "name": "Allpass Delay (cubic)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/allpass_l": {
+  "bundle": "allpass-swh.lv2",
+  "slug": "allpass_l",
+  "name": "Allpass Delay (linear)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/allpass_n": {
+  "bundle": "allpass-swh.lv2",
+  "slug": "allpass_n",
+  "name": "Allpass Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/amPitchshift": {
+  "bundle": "am_pitchshift-swh.lv2",
+  "slug": "ampitchshift",
+  "name": "AM Pitchshifter",
+  "brand": "SWH",
+  "theme": "indigo",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "pitch", "title": "Pitch shift"},
+    {"symbol": "size", "title": "Buffer size"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/amp": {
+  "bundle": "amp-swh.lv2",
+  "slug": "amp",
+  "name": "Simple Amplifier",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "gain", "title": "Gain", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/artificialLatency": {
+  "bundle": "latency-swh.lv2",
+  "slug": "artificiallatency",
+  "name": "Artificial Latency",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "delay", "title": "Delay", "unit": "ms"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/bandpass_a_iir": {
+  "bundle": "bandpass_a_iir-swh.lv2",
+  "slug": "bandpass_a_iir",
+  "name": "Bandpass Analog",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "center", "title": "Center freq", "unit": "Hz"},
+    {"symbol": "width", "title": "Bandwidth", "unit": "Hz"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/bandpass_iir": {
+  "bundle": "bandpass_iir-swh.lv2",
+  "slug": "bandpass_iir",
+  "name": "Bandpass",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "center", "title": "Center freq", "unit": "Hz"},
+    {"symbol": "width", "title": "Bandwidth", "unit": "Hz"},
+    {"symbol": "stages", "title": "Stages"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/bodeShifter": {
+  "bundle": "bode_shifter-swh.lv2",
+  "slug": "bodeshifter",
+  "name": "Bode Shifter",
+  "brand": "SWH",
+  "theme": "indigo",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "shift", "title": "Frequency shift"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/bodeShifterCV": {
+  "bundle": "bode_shifter_cv-swh.lv2",
+  "slug": "bodeshiftercv",
+  "name": "Bode Shifter CV",
+  "brand": "SWH",
+  "theme": "indigo",
+  "jacks": 3,
+  "rows": [
+   [{"symbol": "shift_b", "title": "Base shift"},
+    {"symbol": "mix", "title": "Mix down/up"},
+    {"symbol": "atten", "title": "CV Attenuation"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/butthigh_iir": {
+  "bundle": "butterworth-swh.lv2",
+  "slug": "butthigh_iir",
+  "name": "Butterworth Highpass",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "resonance", "title": "Resonance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/buttlow_iir": {
+  "bundle": "butterworth-swh.lv2",
+  "slug": "buttlow_iir",
+  "name": "Butterworth Lowpass",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "resonance", "title": "Resonance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/bwxover_iir": {
+  "bundle": "butterworth-swh.lv2",
+  "slug": "bwxover_iir",
+  "name": "Butterworth Crossover",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "resonance", "title": "Resonance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/chebstortion": {
+  "bundle": "chebstortion-swh.lv2",
+  "slug": "chebstortion",
+  "name": "Chebyshev Distortion",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "dist", "title": "Distortion"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/comb": {
+  "bundle": "simple_comb-swh.lv2",
+  "slug": "comb",
+  "name": "Comb Filter",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "freq", "title": "Separation", "unit": "Hz"},
+    {"symbol": "fb", "title": "Feedback"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/combSplitter": {
+  "bundle": "comb_splitter-swh.lv2",
+  "slug": "combsplitter",
+  "name": "Comb Splitter",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "freq", "title": "Separation", "unit": "Hz"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/comb_c": {
+  "bundle": "comb-swh.lv2",
+  "slug": "comb_c",
+  "name": "Comb Delay (cubic)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/comb_l": {
+  "bundle": "comb-swh.lv2",
+  "slug": "comb_l",
+  "name": "Comb Delay (linear)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/comb_n": {
+  "bundle": "comb-swh.lv2",
+  "slug": "comb_n",
+  "name": "Comb Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"},
+    {"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/const": {
+  "bundle": "const-swh.lv2",
+  "slug": "const",
+  "name": "Constant Signal",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "amplitude", "title": "Signal amplitude"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/crossoverDist": {
+  "bundle": "crossover_dist-swh.lv2",
+  "slug": "crossoverdist",
+  "name": "Crossover Distortion",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "amp", "title": "Crossover amplitude"},
+    {"symbol": "smooth", "title": "Smoothing"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/dcRemove": {
+  "bundle": "dc_remove-swh.lv2",
+  "slug": "dcremove",
+  "name": "DC Offset Remover",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/decay": {
+  "bundle": "decay-swh.lv2",
+  "slug": "decay",
+  "name": "Signal Decay",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "decay_time", "title": "Decay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/declip": {
+  "bundle": "declip-swh.lv2",
+  "slug": "declip",
+  "name": "Declipper",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/delay_c": {
+  "bundle": "delay-swh.lv2",
+  "slug": "delay_c",
+  "name": "Simple Delay (cubic)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/delay_l": {
+  "bundle": "delay-swh.lv2",
+  "slug": "delay_l",
+  "name": "Simple Delay (linear)",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/delay_n": {
+  "bundle": "delay-swh.lv2",
+  "slug": "delay_n",
+  "name": "Simple Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "max_delay", "title": "Max Delay", "unit": "s"},
+    {"symbol": "delay_time", "title": "Delay Time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/diode": {
+  "bundle": "diode-swh.lv2",
+  "slug": "diode",
+  "name": "Diode Processor",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "mode", "title": "None / half / full"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/divider": {
+  "bundle": "divider-swh.lv2",
+  "slug": "divider",
+  "name": "Audio Divider",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "denominator", "title": "Denominator"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/djFlanger": {
+  "bundle": "dj_flanger-swh.lv2",
+  "slug": "djflanger",
+  "name": "DJ Flanger",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "sync", "title": "LFO sync", "kind": "switch"},
+    {"symbol": "period", "title": "LFO period", "unit": "s"},
+    {"symbol": "depth", "title": "LFO depth", "unit": "ms"},
+    {"symbol": "feedback", "title": "Feedback", "unit": "%"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/dj_eq": {
+  "bundle": "dj_eq-swh.lv2",
+  "slug": "dj_eq",
+  "name": "DJ EQ",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "lo", "title": "Lo gain", "unit": "dB"},
+    {"symbol": "mid", "title": "Mid gain", "unit": "dB"},
+    {"symbol": "hi", "title": "Hi gain", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/dj_eq_mono": {
+  "bundle": "dj_eq-swh.lv2",
+  "slug": "dj_eq_mono",
+  "name": "DJ EQ (mono)",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "lo", "title": "Lo gain", "unit": "dB"},
+    {"symbol": "mid", "title": "Mid gain", "unit": "dB"},
+    {"symbol": "hi", "title": "Hi gain", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/dysonCompress": {
+  "bundle": "dyson_compress-swh.lv2",
+  "slug": "dysoncompress",
+  "name": "Dyson Compressor",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "peak_limit", "title": "Peak limit", "unit": "dB"},
+    {"symbol": "release_time", "title": "Release time", "unit": "s"},
+    {"symbol": "cfrate", "title": "Fast ratio"},
+    {"symbol": "crate", "title": "Ratio"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/fadDelay": {
+  "bundle": "fad_delay-swh.lv2",
+  "slug": "faddelay",
+  "name": "FAD Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "delay", "title": "Delay", "unit": "s"},
+    {"symbol": "fb_db", "title": "Feedback", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/fastLookaheadLimiter": {
+  "bundle": "fast_lookahead_limiter-swh.lv2",
+  "slug": "fastlookaheadlimiter",
+  "name": "Fast Lookahead Limiter",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "ingain", "title": "Input gain", "unit": "dB"},
+    {"symbol": "limit", "title": "Limit", "unit": "dB"},
+    {"symbol": "release", "title": "Release time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/flanger": {
+  "bundle": "flanger-swh.lv2",
+  "slug": "flanger",
+  "name": "Flanger",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "delay_base", "title": "Delay base", "unit": "ms"},
+    {"symbol": "detune", "title": "Max slowdown", "unit": "ms"},
+    {"symbol": "law_freq", "title": "LFO frequency", "unit": "Hz"},
+    {"symbol": "feedback", "title": "Feedback"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/fmOsc": {
+  "bundle": "fm_osc-swh.lv2",
+  "slug": "fmosc",
+  "name": "FM Oscillator",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "wave", "title": "Waveform", "kind": "menu", "options": [[1, "Sine"], [2, "Triangle"], [3, "Square"], [4, "Saw"]]}]]
+ },
+ "http://plugin.org.uk/swh-plugins/foldover": {
+  "bundle": "foldover-swh.lv2",
+  "slug": "foldover",
+  "name": "Foldover Distortion",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "drive_p", "title": "Drive"},
+    {"symbol": "push", "title": "Skew"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/foverdrive": {
+  "bundle": "foverdrive-swh.lv2",
+  "slug": "foverdrive",
+  "name": "Fast Overdrive",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "drive", "title": "Drive level"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/freqTracker": {
+  "bundle": "freq_tracker-swh.lv2",
+  "slug": "freqtracker",
+  "name": "Frequency Tracker",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "speed", "title": "Tracking speed"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/gate": {
+  "bundle": "gate-swh.lv2",
+  "slug": "gate",
+  "name": "Gate",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "lf_fc", "title": "LF key filter", "unit": "Hz"},
+    {"symbol": "hf_fc", "title": "HF key filter", "unit": "Hz"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"},
+    {"symbol": "attack", "title": "Attack", "unit": "ms"}],
+   [{"symbol": "hold", "title": "Hold", "unit": "ms"},
+    {"symbol": "decay", "title": "Decay", "unit": "ms"},
+    {"symbol": "range", "title": "Range", "unit": "dB"},
+    {"symbol": "select", "title": "Output select", "kind": "menu", "options": [[-1, "Key listen"], [0, "Gate"], [1, "Bypass"]]}]]
+ },
+ "http://plugin.org.uk/swh-plugins/giantFlange": {
+  "bundle": "giant_flange-swh.lv2",
+  "slug": "giantflange",
+  "name": "Giant Flange",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "deldouble", "title": "Double delay", "kind": "switch"},
+    {"symbol": "freq1", "title": "LFO frequency 1", "unit": "Hz"},
+    {"symbol": "delay1", "title": "Delay 1 range", "unit": "s"},
+    {"symbol": "freq2", "title": "LFO frequency 2", "unit": "Hz"}],
+   [{"symbol": "delay2", "title": "Delay 2 range", "unit": "s"},
+    {"symbol": "feedback", "title": "Feedback"},
+    {"symbol": "wet", "title": "Dry/Wet level"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/gong": {
+  "bundle": "gong-swh.lv2",
+  "slug": "gong",
+  "name": "Gong Model",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "damp_i", "title": "Inner damping"},
+    {"symbol": "damp_o", "title": "Outer damping"},
+    {"symbol": "micpos", "title": "Mic position"}],
+   [{"symbol": "scale0", "title": "Inner1 size"},
+    {"symbol": "apa0", "title": "Inner1 stiff+"},
+    {"symbol": "apb0", "title": "Inner1 stiff-"},
+    {"symbol": "scale1", "title": "Inner2 size"},
+    {"symbol": "apa1", "title": "Inner2 stiff+"},
+    {"symbol": "apb1", "title": "Inner2 stiff-"}],
+   [{"symbol": "scale2", "title": "Inner3 size"},
+    {"symbol": "apa2", "title": "Inner3 stiff+"},
+    {"symbol": "apb2", "title": "Inner3 stiff-"},
+    {"symbol": "scale3", "title": "Inner4 size"},
+    {"symbol": "apa3", "title": "Inner4 stiff+"},
+    {"symbol": "apb3", "title": "Inner4 stiff-"}],
+   [{"symbol": "scale4", "title": "Outer1 size"},
+    {"symbol": "apa4", "title": "Outer1 stiff+"},
+    {"symbol": "apb4", "title": "Outer1 stiff-"},
+    {"symbol": "scale5", "title": "Outer2 size"},
+    {"symbol": "apa5", "title": "Outer2 stiff+"},
+    {"symbol": "apb5", "title": "Outer2 stiff-"}],
+   [{"symbol": "scale6", "title": "Outer3 size"},
+    {"symbol": "apa6", "title": "Outer3 stiff+"},
+    {"symbol": "apb6", "title": "Outer3 stiff-"},
+    {"symbol": "scale7", "title": "Outer4 size"},
+    {"symbol": "apa7", "title": "Outer4 stiff+"},
+    {"symbol": "apb7", "title": "Outer4 stiff-"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/gongBeater": {
+  "bundle": "gong_beater-swh.lv2",
+  "slug": "gongbeater",
+  "name": "Gong Beater",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "imp_gain", "title": "Impulse gain", "unit": "dB"},
+    {"symbol": "strike_gain", "title": "Strike gain", "unit": "dB"},
+    {"symbol": "strike_duration", "title": "Strike duration", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/gverb": {
+  "bundle": "gverb-swh.lv2",
+  "slug": "gverb",
+  "name": "GVerb",
+  "brand": "SWH",
+  "theme": "violet",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "roomsize", "title": "Room size", "unit": "m"},
+    {"symbol": "revtime", "title": "Reverb time", "unit": "s"},
+    {"symbol": "damping", "title": "Damping"},
+    {"symbol": "inputbandwidth", "title": "Input bandwidth"}],
+   [{"symbol": "drylevel", "title": "Dry level", "unit": "dB"},
+    {"symbol": "earlylevel", "title": "Early level", "unit": "dB"},
+    {"symbol": "taillevel", "title": "Tail level", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/hardLimiter": {
+  "bundle": "hard_limiter-swh.lv2",
+  "slug": "hardlimiter",
+  "name": "Hard Limiter",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "limit_db", "title": "Limit", "unit": "dB"},
+    {"symbol": "wet_gain", "title": "Wet level"},
+    {"symbol": "res_gain", "title": "Residue level"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/hermesFilter": {
+  "bundle": "hermes_filter-swh.lv2",
+  "slug": "hermesfilter",
+  "name": "Hermes Filter",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "lfo1_wave", "title": "LFO1 wave", "kind": "menu", "options": [[0, "Sine"], [1, "Triangle"], [2, "Saw"], [3, "Square"], [4, "Sample+hold"]]},
+    {"symbol": "lfo1_freq", "title": "LFO1 freq", "unit": "Hz"},
+    {"symbol": "lfo2_wave", "title": "LFO2 wave", "kind": "menu", "options": [[0, "Sine"], [1, "Triangle"], [2, "Saw"], [3, "Square"], [4, "Sample+hold"]]},
+    {"symbol": "lfo2_freq", "title": "LFO2 freq", "unit": "Hz"},
+    {"symbol": "osc1_wave", "title": "Osc1 wave", "kind": "menu", "options": [[0, "Sine"], [1, "Triangle"], [2, "Saw"], [3, "Square"], [4, "Noise"]]},
+    {"symbol": "osc1_freq", "title": "Osc1 freq", "unit": "Hz"},
+    {"symbol": "osc2_wave", "title": "Osc2 wave", "kind": "menu", "options": [[0, "Sine"], [1, "Triangle"], [2, "Saw"], [3, "Square"], [4, "Noise"]]},
+    {"symbol": "osc2_freq", "title": "Osc2 freq", "unit": "Hz"}],
+   [{"symbol": "in_gain_db", "title": "Input gain", "unit": "dB"},
+    {"symbol": "osc1_gain_db", "title": "Osc1 gain", "unit": "dB"},
+    {"symbol": "osc2_gain_db", "title": "Osc2 gain", "unit": "dB"},
+    {"symbol": "rm1_gain_db", "title": "RM1 gain", "unit": "dB"},
+    {"symbol": "rm2_gain_db", "title": "RM2 gain", "unit": "dB"},
+    {"symbol": "rm3_gain_db", "title": "RM3 gain", "unit": "dB"},
+    {"symbol": "rm1_depth", "title": "RM1 depth"},
+    {"symbol": "rm2_depth", "title": "RM2 depth"},
+    {"symbol": "rm3_depth", "title": "RM3 depth"}],
+   [{"symbol": "xover_lfreqp", "title": "Xover low"},
+    {"symbol": "xover_ufreqp", "title": "Xover high"},
+    {"symbol": "drive1", "title": "Dist1 drive"},
+    {"symbol": "drive2", "title": "Dist2 drive"},
+    {"symbol": "drive3", "title": "Dist3 drive"}],
+   [{"symbol": "filt1_type", "title": "Filt1 type", "kind": "menu", "options": [[0, "None"], [1, "Low-pass"], [2, "High-pass"], [3, "Band-pass"], [4, "Notch"], [5, "All-pass"]]},
+    {"symbol": "filt1_freq", "title": "Filt1 freq"},
+    {"symbol": "filt1_q", "title": "Filt1 Q"},
+    {"symbol": "filt1_res", "title": "Filt1 reso"},
+    {"symbol": "filt1_lfo1", "title": "Filt1 LFO1"},
+    {"symbol": "filt1_lfo2", "title": "Filt1 LFO2"},
+    {"symbol": "dela1_length", "title": "Delay1 length", "unit": "s"},
+    {"symbol": "dela1_fb", "title": "Delay1 fdbk"},
+    {"symbol": "dela1_wet", "title": "Delay1 wet"},
+    {"symbol": "band1_gain_db", "title": "Band 1 gain", "unit": "dB"}],
+   [{"symbol": "filt2_type", "title": "Filt2 type", "kind": "menu", "options": [[0, "None"], [1, "Low-pass"], [2, "High-pass"], [3, "Band-pass"], [4, "Notch"], [5, "All-pass"]]},
+    {"symbol": "filt2_freq", "title": "Filt2 freq"},
+    {"symbol": "filt2_q", "title": "Filt2 Q"},
+    {"symbol": "filt2_res", "title": "Filt2 reso"},
+    {"symbol": "filt2_lfo1", "title": "Filt2 LFO1"},
+    {"symbol": "filt2_lfo2", "title": "Filt2 LFO2"},
+    {"symbol": "dela2_length", "title": "Delay2 length", "unit": "s"},
+    {"symbol": "dela2_fb", "title": "Delay2 fdbk"},
+    {"symbol": "dela2_wet", "title": "Delay2 wet"},
+    {"symbol": "band2_gain_db", "title": "Band 2 gain", "unit": "dB"}],
+   [{"symbol": "filt3_type", "title": "Filt3 type", "kind": "menu", "options": [[0, "None"], [1, "Low-pass"], [2, "High-pass"], [3, "Band-pass"], [4, "Notch"], [5, "All-pass"]]},
+    {"symbol": "filt3_freq", "title": "Filt3 freq"},
+    {"symbol": "filt3_q", "title": "Filt3 Q"},
+    {"symbol": "filt3_res", "title": "Filt3 reso"},
+    {"symbol": "filt3_lfo1", "title": "Filt3 LFO1"},
+    {"symbol": "filt3_lfo2", "title": "Filt3 LFO2"},
+    {"symbol": "dela3_length", "title": "Delay3 length", "unit": "s"},
+    {"symbol": "dela3_fb", "title": "Delay3 fdbk"},
+    {"symbol": "dela3_wet", "title": "Delay3 wet"},
+    {"symbol": "band3_gain_db", "title": "Band 3 gain", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/highpass_iir": {
+  "bundle": "highpass_iir-swh.lv2",
+  "slug": "highpass_iir",
+  "name": "Highpass",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "stages", "title": "Stages"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/hilbert": {
+  "bundle": "hilbert-swh.lv2",
+  "slug": "hilbert",
+  "name": "Hilbert Transformer",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 2,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/impulse_fc": {
+  "bundle": "impulse-swh.lv2",
+  "slug": "impulse_fc",
+  "name": "Impulses",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "frequency", "title": "Frequency", "unit": "Hz"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/inv": {
+  "bundle": "inv-swh.lv2",
+  "slug": "inv",
+  "name": "Inverter",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/karaoke": {
+  "bundle": "karaoke-swh.lv2",
+  "slug": "karaoke",
+  "name": "Karaoke",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "gain", "title": "Vocal volume", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/lcrDelay": {
+  "bundle": "lcr_delay-swh.lv2",
+  "slug": "lcrdelay",
+  "name": "L/C/R Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "ldel", "title": "L delay", "unit": "ms"},
+    {"symbol": "cdel", "title": "C delay", "unit": "ms"},
+    {"symbol": "rdel", "title": "R delay", "unit": "ms"},
+    {"symbol": "feedback", "title": "Feedback"},
+    {"symbol": "spread", "title": "Spread"},
+    {"symbol": "wet", "title": "Dry/Wet level"}],
+   [{"symbol": "llev", "title": "L level"},
+    {"symbol": "clev", "title": "C level"},
+    {"symbol": "rlev", "title": "R level"},
+    {"symbol": "low_d", "title": "Low damp", "unit": "%"},
+    {"symbol": "high_d", "title": "High damp", "unit": "%"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/lookaheadLimiter": {
+  "bundle": "lookahead_limiter-swh.lv2",
+  "slug": "lookaheadlimiter",
+  "name": "Lookahead Limiter",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "limit", "title": "Limit", "unit": "dB"},
+    {"symbol": "delay_s", "title": "Lookahead delay"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/lookaheadLimiterConst": {
+  "bundle": "lookahead_limiter_const-swh.lv2",
+  "slug": "lookaheadlimiterconst",
+  "name": "Lookahead Limiter (fixed)",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "limit", "title": "Limit", "unit": "dB"},
+    {"symbol": "delay_s", "title": "Lookahead time", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/lowpass_iir": {
+  "bundle": "lowpass_iir-swh.lv2",
+  "slug": "lowpass_iir",
+  "name": "Lowpass",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "stages", "title": "Stages"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/lsFilter": {
+  "bundle": "ls_filter-swh.lv2",
+  "slug": "lsfilter",
+  "name": "LS Filter",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "type", "title": "Filter type", "kind": "menu", "options": [[0, "Low-pass"], [1, "Band-pass"], [2, "High-pass"]]},
+    {"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "resonance", "title": "Resonance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/matrixMSSt": {
+  "bundle": "matrix_ms_st-swh.lv2",
+  "slug": "matrixmsst",
+  "name": "MS to Stereo",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "width", "title": "Width"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/matrixSpatialiser": {
+  "bundle": "matrix_spatialiser-swh.lv2",
+  "slug": "matrixspatialiser",
+  "name": "Matrix Spatialiser",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "width", "title": "Width"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/matrixStMS": {
+  "bundle": "matrix_st_ms-swh.lv2",
+  "slug": "matrixstms",
+  "name": "Stereo to MS",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 2,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/mbeq": {
+  "bundle": "mbeq-swh.lv2",
+  "slug": "mbeq",
+  "name": "Multiband EQ",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "band_1", "title": "50 Hz"},
+    {"symbol": "band_2", "title": "100 Hz"},
+    {"symbol": "band_3", "title": "156 Hz"},
+    {"symbol": "band_4", "title": "220 Hz"},
+    {"symbol": "band_5", "title": "311 Hz"},
+    {"symbol": "band_6", "title": "440 Hz"},
+    {"symbol": "band_7", "title": "622 Hz"},
+    {"symbol": "band_8", "title": "880 Hz"}],
+   [{"symbol": "band_9", "title": "1.25 kHz"},
+    {"symbol": "band_10", "title": "1.75 kHz"},
+    {"symbol": "band_11", "title": "2.5 kHz"},
+    {"symbol": "band_12", "title": "3.5 kHz"},
+    {"symbol": "band_13", "title": "5 kHz"},
+    {"symbol": "band_14", "title": "10 kHz"},
+    {"symbol": "band_15", "title": "20 kHz"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/modDelay": {
+  "bundle": "mod_delay-swh.lv2",
+  "slug": "moddelay",
+  "name": "Modulatable Delay",
+  "brand": "SWH",
+  "theme": "teal",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "base", "title": "Base delay", "unit": "s"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/multivoiceChorus": {
+  "bundle": "multivoice_chorus-swh.lv2",
+  "slug": "multivoicechorus",
+  "name": "Multivoice Chorus",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "voices", "title": "Number of voices"},
+    {"symbol": "delay_base", "title": "Delay base", "unit": "ms"},
+    {"symbol": "voice_spread", "title": "Voice separation", "unit": "ms"}],
+   [{"symbol": "detune", "title": "Detune", "unit": "%"},
+    {"symbol": "law_freq", "title": "LFO frequency", "unit": "Hz"},
+    {"symbol": "attendb", "title": "Attenuation", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/pitchScaleHQ": {
+  "bundle": "pitch_scale-swh.lv2",
+  "slug": "pitchscalehq",
+  "name": "Pitch Scaler HQ",
+  "brand": "SWH",
+  "theme": "indigo",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "mult", "title": "Pitch co-efficient"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/plate": {
+  "bundle": "plate-swh.lv2",
+  "slug": "plate",
+  "name": "Plate Reverb",
+  "brand": "SWH",
+  "theme": "violet",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "time", "title": "Reverb time"},
+    {"symbol": "damping", "title": "Damping"},
+    {"symbol": "wet", "title": "Dry/wet mix"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/pointerCastDistortion": {
+  "bundle": "pointer_cast-swh.lv2",
+  "slug": "pointercastdistortion",
+  "name": "Pointer Cast",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "cutoff", "title": "Cutoff", "unit": "Hz"},
+    {"symbol": "wet", "title": "Dry/wet mix"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/rateShifter": {
+  "bundle": "rate_shifter-swh.lv2",
+  "slug": "rateshifter",
+  "name": "Rate Shifter",
+  "brand": "SWH",
+  "theme": "indigo",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "rate", "title": "Rate"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/retroFlange": {
+  "bundle": "retro_flange-swh.lv2",
+  "slug": "retroflange",
+  "name": "Retro Flanger",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "delay_depth_avg", "title": "Average stall", "unit": "ms"},
+    {"symbol": "law_freq", "title": "Flange frequency", "unit": "Hz"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/ringmod_1i1o1l": {
+  "bundle": "ringmod-swh.lv2",
+  "slug": "ringmod_1i1o1l",
+  "name": "Ringmod LFO",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "depthp", "title": "Depth AM / RM"},
+    {"symbol": "freq", "title": "Frequency", "unit": "Hz"},
+    {"symbol": "sin", "title": "Sine level"}],
+   [{"symbol": "tri", "title": "Triangle level"},
+    {"symbol": "saw", "title": "Sawtooth level"},
+    {"symbol": "squ", "title": "Square level"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/ringmod_2i1o": {
+  "bundle": "ringmod-swh.lv2",
+  "slug": "ringmod_2i1o",
+  "name": "Ringmod",
+  "brand": "SWH",
+  "theme": "magenta",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "depth", "title": "Depth AM / RM"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/satanMaximiser": {
+  "bundle": "satan_maximiser-swh.lv2",
+  "slug": "satanmaximiser",
+  "name": "Satan Maximiser",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "env_time_p", "title": "Decay time", "unit": "smp"},
+    {"symbol": "knee_point", "title": "Knee point", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sc1": {
+  "bundle": "sc1-swh.lv2",
+  "slug": "sc1",
+  "name": "SC1",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "attack", "title": "Attack time", "unit": "ms"},
+    {"symbol": "release", "title": "Release time", "unit": "ms"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"}],
+   [{"symbol": "ratio", "title": "Ratio"},
+    {"symbol": "knee", "title": "Knee", "unit": "dB"},
+    {"symbol": "makeup_gain", "title": "Makeup", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sc2": {
+  "bundle": "sc2-swh.lv2",
+  "slug": "sc2",
+  "name": "SC2",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "attack", "title": "Attack time", "unit": "ms"},
+    {"symbol": "release", "title": "Release time", "unit": "ms"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"}],
+   [{"symbol": "ratio", "title": "Ratio"},
+    {"symbol": "knee", "title": "Knee", "unit": "dB"},
+    {"symbol": "makeup_gain", "title": "Makeup", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sc3": {
+  "bundle": "sc3-swh.lv2",
+  "slug": "sc3",
+  "name": "SC3",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 3,
+  "rows": [
+   [{"symbol": "attack", "title": "Attack time", "unit": "ms"},
+    {"symbol": "release", "title": "Release time", "unit": "ms"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"},
+    {"symbol": "ratio", "title": "Ratio"}],
+   [{"symbol": "knee", "title": "Knee", "unit": "dB"},
+    {"symbol": "makeup_gain", "title": "Makeup", "unit": "dB"},
+    {"symbol": "chain_bal", "title": "Chain balance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sc4": {
+  "bundle": "sc4-swh.lv2",
+  "slug": "sc4",
+  "name": "SC4",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "rms_peak", "title": "RMS/peak"},
+    {"symbol": "attack", "title": "Attack time", "unit": "ms"},
+    {"symbol": "release", "title": "Release time", "unit": "ms"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"}],
+   [{"symbol": "ratio", "title": "Ratio"},
+    {"symbol": "knee", "title": "Knee", "unit": "dB"},
+    {"symbol": "makeup_gain", "title": "Makeup", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/se4": {
+  "bundle": "se4-swh.lv2",
+  "slug": "se4",
+  "name": "SE4",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "rms_peak", "title": "RMS/peak"},
+    {"symbol": "attack", "title": "Attack time", "unit": "ms"},
+    {"symbol": "release", "title": "Release time", "unit": "ms"},
+    {"symbol": "threshold", "title": "Threshold", "unit": "dB"}],
+   [{"symbol": "ratio", "title": "Ratio"},
+    {"symbol": "knee", "title": "Knee", "unit": "dB"},
+    {"symbol": "attenuation", "title": "Attenuation", "unit": "dB"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sifter": {
+  "bundle": "sifter-swh.lv2",
+  "slug": "sifter",
+  "name": "Signal Sifter",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "size", "title": "Sift size"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sinCos": {
+  "bundle": "sin_cos-swh.lv2",
+  "slug": "sincos",
+  "name": "Sine + Cosine",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "freq", "title": "Base frequency", "unit": "Hz"},
+    {"symbol": "pitch", "title": "Pitch offset"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/singlePara": {
+  "bundle": "single_para-swh.lv2",
+  "slug": "singlepara",
+  "name": "Single Parametric",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "gain", "title": "Gain", "unit": "dB"},
+    {"symbol": "fc", "title": "Frequency", "unit": "Hz"},
+    {"symbol": "bw", "title": "Bandwidth", "unit": "oct"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/sinusWavewrapper": {
+  "bundle": "sinus_wavewrapper-swh.lv2",
+  "slug": "sinuswavewrapper",
+  "name": "Sinus Wavewrapper",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "wrap", "title": "Wrap degree"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/smoothDecimate": {
+  "bundle": "smooth_decimate-swh.lv2",
+  "slug": "smoothdecimate",
+  "name": "Smooth Decimator",
+  "brand": "SWH",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "rate", "title": "Resample rate", "unit": "Hz"},
+    {"symbol": "smooth", "title": "Smoothing"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/split": {
+  "bundle": "split-swh.lv2",
+  "slug": "split",
+  "name": "Mono to Stereo",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 2,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/surroundEncoder": {
+  "bundle": "surround_encoder-swh.lv2",
+  "slug": "surroundencoder",
+  "name": "Surround Encoder",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 4,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/svf": {
+  "bundle": "svf-swh.lv2",
+  "slug": "svf",
+  "name": "State Variable Filter",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "filt_type", "title": "Filter type", "kind": "menu", "options": [[0, "None"], [1, "Low-pass"], [2, "High-pass"], [3, "Band-pass"], [4, "Notch"], [5, "All-pass"]]},
+    {"symbol": "filt_freq", "title": "Filter freq"},
+    {"symbol": "filt_q", "title": "Q"},
+    {"symbol": "filt_res", "title": "Resonance"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/transient": {
+  "bundle": "transient-swh.lv2",
+  "slug": "transient",
+  "name": "Transient Mangler",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "attack", "title": "Attack speed"},
+    {"symbol": "sustain", "title": "Sustain time"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/triplePara": {
+  "bundle": "triple_para-swh.lv2",
+  "slug": "triplepara",
+  "name": "Triple Parametric",
+  "brand": "SWH",
+  "theme": "green",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "gain_L", "title": "Low gain", "unit": "dB"},
+    {"symbol": "gain_1", "title": "Band 1 gain", "unit": "dB"},
+    {"symbol": "gain_2", "title": "Band 2 gain", "unit": "dB"},
+    {"symbol": "gain_3", "title": "Band 3 gain", "unit": "dB"},
+    {"symbol": "gain_H", "title": "High gain", "unit": "dB"}],
+   [{"symbol": "fc_L", "title": "Low freq", "unit": "Hz"},
+    {"symbol": "fc_1", "title": "Band 1 freq", "unit": "Hz"},
+    {"symbol": "fc_2", "title": "Band 2 freq", "unit": "Hz"},
+    {"symbol": "fc_3", "title": "Band 3 freq", "unit": "Hz"},
+    {"symbol": "fc_H", "title": "High freq", "unit": "Hz"}],
+   [{"symbol": "bw_L", "title": "Low slope"},
+    {"symbol": "bw_1", "title": "Band 1 width", "unit": "oct"},
+    {"symbol": "bw_2", "title": "Band 2 width", "unit": "oct"},
+    {"symbol": "bw_3", "title": "Band 3 width", "unit": "oct"},
+    {"symbol": "bw_H", "title": "High slope"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/ulaw": {
+  "bundle": "u_law-swh.lv2",
+  "slug": "ulaw",
+  "name": "μ-Law Compressor",
+  "brand": "SWH",
+  "theme": "blue",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/valve": {
+  "bundle": "valve-swh.lv2",
+  "slug": "valve",
+  "name": "Valve Saturation",
+  "brand": "SWH",
+  "theme": "brown",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "q_p", "title": "Distortion level"},
+    {"symbol": "dist_p", "title": "Distortion character"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/valveRect": {
+  "bundle": "valve_rect-swh.lv2",
+  "slug": "valverect",
+  "name": "Valve Rectifier",
+  "brand": "SWH",
+  "theme": "brown",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "sag", "title": "Sag level"},
+    {"symbol": "dist_p", "title": "Distortion"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/waveTerrain": {
+  "bundle": "wave_terrain-swh.lv2",
+  "slug": "waveterrain",
+  "name": "Wave Terrain",
+  "brand": "SWH",
+  "theme": "amber",
+  "jacks": 2,
+  "rows": []
+ },
+ "http://plugin.org.uk/swh-plugins/xfade": {
+  "bundle": "xfade-swh.lv2",
+  "slug": "xfade",
+  "name": "Crossfade",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 4,
+  "rows": [
+   [{"symbol": "xfade", "title": "Crossfade"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/xfade4": {
+  "bundle": "xfade-swh.lv2",
+  "slug": "xfade4",
+  "name": "Crossfade (4 Outs)",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 4,
+  "rows": [
+   [{"symbol": "xfade", "title": "Crossfade"}]]
+ },
+ "http://plugin.org.uk/swh-plugins/zm1": {
+  "bundle": "zm1-swh.lv2",
+  "slug": "zm1",
+  "name": "z-1",
+  "brand": "SWH",
+  "theme": "gray",
+  "jacks": 1,
+  "rows": []
+ },
+ "http://www.niallmoody.com/ndcplugs/ampimposer.htm": {
+  "bundle": "AmplitudeImposer.lv2",
+  "slug": "ampimposer",
+  "name": "Amplitude Imposer",
+  "brand": "DISTRHO",
+  "theme": "blue",
+  "jacks": 4,
+  "rows": [
+   [{"symbol": "depth", "title": "Depth"},
+    {"symbol": "thres", "title": "Threshold"}]]
+ },
+ "http://www.niallmoody.com/ndcplugs/cycleshifter.htm": {
+  "bundle": "CycleShifter.lv2",
+  "slug": "cycleshifter",
+  "name": "Cycle Shifter",
+  "brand": "DISTRHO",
+  "theme": "red",
+  "jacks": 1,
+  "rows": [
+   [{"symbol": "ncvolume", "title": "New cycle vol"},
+    {"symbol": "ipvolume", "title": "Input vol"}]]
+ },
+ "http://www.niallmoody.com/ndcplugs/soulforce.htm": {
+  "bundle": "SoulForce.lv2",
+  "slug": "soulforce",
+  "name": "Soul Force",
+  "brand": "DISTRHO",
+  "theme": "red",
+  "jacks": 2,
+  "rows": [
+   [{"symbol": "shape", "title": "Shape"},
+    {"symbol": "fback", "title": "Feedback"},
+    {"symbol": "source", "title": "Source", "kind": "switch"},
+    {"symbol": "foot", "title": "Footswitch", "kind": "switch"}]]
+ }
+}

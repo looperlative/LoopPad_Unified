@@ -1,21 +1,18 @@
 # Vendored WiFi firmware
 
 These files are **not** part of this project and are **not** covered by the
-repository's GPL-2.0-or-later licence. They are redistributable binary firmware
-copied verbatim from the upstream
-[linux-firmware](https://gitlab.com/kernel-firmware/linux-firmware) tree, and
-they are here only because the Raspberry Pi 4's on-board Cypress/Broadcom
-CYW43455 will not associate without them.
+repository's GPL-2.0-or-later licence. They are redistributable binary firmware,
+copied unmodified, and they are here only because the Raspberry Pi 4's on-board
+Cypress/Broadcom CYW43455 will not associate without them.
 
 | Path | Upstream | Licence |
 |---|---|---|
-| `brcm/brcmfmac43455-sdio.*` | `linux-firmware/brcm/` | `LICENCE.cypress` — Cypress/Broadcom redistributable binary licence |
+| `brcm/brcmfmac43455-sdio*.bin`, `*.clm_blob` | [RPi-Distro/firmware-nonfree](https://github.com/RPi-Distro/firmware-nonfree/tree/bullseye/debian/config/brcm80211/cypress), branch `bullseye`: `cyfmac43455-sdio-standard.bin` (version 7.45.241) and `cyfmac43455-sdio.clm_blob` | [`LICENCE.cypress`](LICENCE.cypress) |
+| `brcm/brcmfmac43455-sdio*.txt` | board settings, distributed with the firmware | as upstream |
 | `regulatory.db`, `regulatory.db.p7s` | [wireless-regdb](https://git.kernel.org/pub/scm/linux/kernel/git/sforshee/wireless-regdb.git) | ISC |
 
-Both licences permit redistribution in binary form, unmodified, with the licence
-text included. The full `LICENCE.cypress` text ships beside the firmware in
-linux-firmware; consult that tree for the authoritative terms before
-redistributing this image.
+The Cypress licence allows reproducing and distributing the firmware in binary
+form, for use with Cypress chips such as the one on the Raspberry Pi 4.
 
 The `brcmfmac43455-sdio.<board>.txt` files are per-board NVRAM calibration data.
 Several non-Raspberry-Pi boards are present because they arrive as a set from

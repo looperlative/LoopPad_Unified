@@ -1,0 +1,315 @@
+Backup & Restore that work, and a buffer size of 64 or 128 that is remembered
+
+Upstream runs mod-backup, a program of MOD's own image. Run looppad-backup
+instead (rootfs-overlay/usr/bin): it always includes the pedals, so a restored
+pedalboard has all of its own, and the LP1's loops. A restore finishes at boot,
+so it restarts the unit; the page says which backup it is about to restore, and
+reloads once the unit is back.
+
+The buffer size was saved only on MOD's own hardware, in a file nothing here
+read, and offered 128 or 256 where the LoopPad runs at 64. It is saved in
+/data/config/buffer_size, for S60jackd, and only once JACK has accepted it.
+
+diff -ru a/html/js/desktop.js b/html/js/desktop.js
+--- a/html/js/desktop.js	2026-12-27 21:53:40.123294258 -0800
++++ b/html/js/desktop.js	2026-12-27 21:53:40.155804037 -0800
+@@ -1102,10 +1102,10 @@
+     })
+     elements.bufferSizeButton.click(function () {
+         var newsize
+-        if ($(this).text() == "128 frames") {
+-            newsize = '256'
+-        } else {
++        if ($(this).text() == "64 frames") {
+             newsize = '128'
++        } else {
++            newsize = '64'
+         }
+ 
+         $.ajax({
+diff -ru a/html/settings.html b/html/settings.html
+--- a/html/settings.html	2026-12-27 21:53:40.119496006 -0800
++++ b/html/settings.html	2026-12-27 21:53:40.156984537 -0800
+@@ -192,7 +192,7 @@
+                 $("#prefs-bluetooth-name").prop("disabled", true)
+             }
+ 
+-            $("#prefs-audio-256-frames").prop("checked", resp.jack_buffer_size == 256)
++            $("#prefs-audio-128-frames").prop("checked", resp.jack_buffer_size == 128)
+             $("#prefs-audio-mono-copy").prop("checked", resp.jack_mono_copy)
+             $("#prefs-audio-sync-mode").prop("checked", resp.jack_sync_mode)
+             $("#prefs-audio-separate-spdif-outs").prop("checked", resp.separate_spdif_outs)
+@@ -294,9 +294,11 @@
+     } else if (action == "reflash") {
+         text = 'Flashing controller, please wait...';
+     } else if (action == "export") {
+-        text = 'Exporting data, please wait...';
++        text = 'Backing up to the USB stick, please wait...<br/>Do not remove it.';
+     } else if (action == "import") {
+-        text = 'Import data, please wait...<br/>This might take a few minutes.';
++        text = 'Restoring from the USB stick, please wait...<br/>This might take a few minutes.';
++    } else if (action == "look") {
++        text = 'Looking at the USB stick...';
+     } else {
+         text = 'Please wait..'
+     }
+@@ -461,7 +463,7 @@
+         if (cmd == "bufsize") {
+             var bufsize = data.substr(cmd.length+1)
+             $("#info-dsp-buffer-size").html(bufsize)
+-            $("#prefs-audio-256-frames").prop("checked", bufsize == "256")
++            $("#prefs-audio-128-frames").prop("checked", bufsize == "128")
+             return
+         }
+ 
+@@ -621,10 +623,9 @@
+ 
+     $("#button-action-backup-export").click(function () {
+         var block = show_blocker("export"),
+-            pConfigs = $("#prefs-backup-configs").prop("checked") ? '1' : '0',
+-            pPlugins = $("#prefs-backup-plugins").prop("checked") ? '1' : '0'
++            pConfigs = $("#prefs-backup-configs").prop("checked") ? '1' : '0'
+ 
+-        run_custom_command("backup-export " + pConfigs + "," + pPlugins, function (resp) {
++        run_custom_command("backup-export " + pConfigs, function (resp) {
+             block.remove()
+             if (resp.ok) {
+                 new Notification("info", "Backup to USB stick complete!<br>You can now safely remove the USB stick.")
+@@ -634,28 +635,59 @@
+         })
+     })
+ 
+-    $("#button-action-backup-import").click(function () {
+-        if (!confirm("Restoring data from USB stick will erase the current data inside the LoopPad.\n"
+-                    +"Are you sure you want to continue?")) {
+-            return
+-        }
++    // Wait for the restart after a restore: first gone, then back
++    function wait_for_restart(gone) {
++        $.ajax({
++            url: '/system/info',
++            method: 'GET',
++            timeout: 3000,
++            cache: false,
++            global: false,
++            success: function () {
++                if (gone) {
++                    location.reload()
++                } else {
++                    setTimeout(function () { wait_for_restart(false) }, 1000)
++                }
++            },
++            error: function () {
++                setTimeout(function () { wait_for_restart(true) }, 2000)
++            },
++        })
++    }
+ 
+-        var block = show_blocker("import"),
+-            pConfigs = $("#prefs-backup-configs").prop("checked") ? '1' : '0',
+-            pPlugins = $("#prefs-backup-plugins").prop("checked") ? '1' : '0'
++    $("#button-action-backup-import").click(function () {
++        var pConfigs = $("#prefs-backup-configs").prop("checked") ? '1' : '0',
++            block = show_blocker("look")
+ 
+-        run_custom_command("backup-import " + pConfigs + "," + pPlugins, function (resp) {
+-            if (resp.ok) {
+-                setTimeout(function () {
+-                    block.html('<p>Import from USB stick complete!</p>')
++        run_custom_command("backup-info", function (resp) {
++            block.remove()
++            if (!resp.ok) {
++                new Notification("error", "Restore from USB stick failed!<br>" + resp.error)
++                return
++            }
+ 
+-                    var re = $("<div class='button icon'>Reload</div>").appendTo(block);
+-                    re.css("background-image", "url(img/icons/25/reload.png)");
+-                    re.click(function () { location.reload(); });
+-                }, 1000)
+-            } else {
+-                block.html('<p>Importing from USB stick failed!<br/>' + resp.error + '</p>')
++            var b = resp.backup
++            if (!confirm("Newest backup on the USB stick: number " + b.number + ", made on " + b.hostname
++                        +", " + b.date + ", with " + b.pedalboards
++                        +(b.pedalboards == 1 ? " pedalboard" : " pedalboards") + ".\n\n"
++                        +"Restoring it replaces the pedalboards, pedals, loops and LP1 settings on this LoopPad, "
++                        +"and restarts it. What is there now will be lost.\n\n"
++                        +"Do you want to continue?")) {
++                return
+             }
++
++            block = show_blocker("import")
++            run_custom_command("backup-import " + pConfigs, function (resp) {
++                if (resp.ok) {
++                    ws.close()
++                    block.html('<p>Restore complete. The LoopPad is restarting...</p>')
++                    wait_for_restart(false)
++                } else {
++                    block.remove()
++                    new Notification("error", "Restore from USB stick failed!<br>" + resp.error)
++                }
++            })
+         })
+     })
+ 
+@@ -678,9 +710,8 @@
+     // ----------------------------------------------------------------------------------------------------------------
+     // --- Audio Server
+ 
+-    $("#prefs-audio-256-frames").click(function () {
+-        var bufferSize = $(this).prop("checked") ? '256' : '128'
+-        write_file_contents("jack-buffer-size", bufferSize)
++    $("#prefs-audio-128-frames").click(function () {
++        var bufferSize = $(this).prop("checked") ? '128' : '64'
+ 
+         $.ajax({
+             url: '/set_buffersize/' + bufferSize,
+@@ -958,19 +989,15 @@
+                 <form class="form">
+                     <p>
+                         <b>Backup and restore user data using a USB stick</b>.<br/>
+-                        Make sure the USB stick has enough disk space, preferably with fat32 file system.<br/>
+-                        User configuration, banks and pedalboards are always saved and overwritten.<br/>
+-                        Note that current user data will be deleted during restore!
++                        A backup holds your pedalboards, banks, favorites, pedals, loops and LP1 settings.<br/>
++                        The USB stick must be formatted as FAT32 or exFAT. Older backups on it are kept.<br/>
++                        Restore uses the newest backup on the stick, replaces what is on the LoopPad, and restarts it.<br/>
++                        Save your pedalboard first: unsaved changes are not in a backup, and are lost in a restore.
+                     </p>
+                     <label>
+                         <input type="checkbox" autocomplete="off" id="prefs-backup-configs">
+-                            Also backup/restore device configs (audio gains, bluetooth config, etc)
+-                        </input>
+-                    </label>
+-                    <br/>
+-                    <label>
+-                        <input type="checkbox" autocomplete="off" id="prefs-backup-plugins">
+-                            Also backup/restore LV2 plugins
++                            Also back up/restore device settings (name, WiFi, control surfaces, buffer size).
++                            The WiFi password can be read by anyone who has the stick.
+                         </input>
+                     </label>
+                     <br/>
+@@ -1091,14 +1118,14 @@
+                     </div>
+ 
+                     <label>
+-                        <input type="checkbox" autocomplete="off" id="prefs-audio-256-frames">
+-                            Use 256 frames as Buffer Size
++                        <input type="checkbox" autocomplete="off" id="prefs-audio-128-frames">
++                            Use 128 frames as Buffer Size
+                         </input>
+                     </label>
+                     <p>
+-                        The LoopPad runs at 64 frames by default, enable this option to run JACK with 256 frames instead.<br/>
++                        The LoopPad runs at 64 frames by default, enable this option to run at 128 frames instead.<br/>
+                         Useful if you need the extra time for more plugin processing.<br/>
+-                        This makes the latency about four times as long, so only enable it if really necessary.
++                        This makes the latency about twice as long, so only enable it if really necessary.
+                     </p>
+                 </form>
+ 
+diff -ru a/mod/webserver.py b/mod/webserver.py
+--- a/mod/webserver.py	2026-12-27 21:53:40.114757299 -0800
++++ b/mod/webserver.py	2026-12-27 21:53:40.155513644 -0800
+@@ -444,7 +444,7 @@
+         self.prefs = []
+ 
+         self.make_pref("bluetooth_name", self.OPTION_FILE_CONTENTS, "/data/bluetooth/name", str)
+-        self.make_pref("jack_buffer_size", self.OPTION_FILE_CONTENTS, "/data/jack-buffer-size", int, 128)
++        self.make_pref("jack_buffer_size", self.OPTION_FILE_CONTENTS, "/data/config/buffer_size", int, 64)
+         self.make_pref("jack_mono_copy", self.OPTION_FILE_EXISTS, "/data/jack-mono-copy")
+         self.make_pref("jack_sync_mode", self.OPTION_FILE_EXISTS, "/data/jack-sync-mode")
+         self.make_pref("separate_spdif_outs", self.OPTION_FILE_EXISTS, "/data/separate-spdif-outs")
+@@ -521,40 +521,26 @@
+             elif cmd == "restore":
+                 IOLoop.instance().add_callback(start_restore)
+ 
+-            elif cmd == "backup-export":
+-                args  = ["mod-backup", "backup"]
+-                cdata = cdata.split(",")
+-                if cdata[0] == "1":
++            elif cmd in ("backup-export", "backup-info", "backup-import"):
++                args = ["looppad-backup", {"backup-export": "backup",
++                                           "backup-info": "info",
++                                           "backup-import": "restore"}[cmd]]
++                if cmd != "backup-info" and cdata == "1":
+                     args.append("-d")
+-                if cdata[1] == "1":
+-                    args.append("-p")
+                 resp  = yield gen.Task(run_command, args, None)
+                 error = resp[2].decode("utf-8", errors="ignore").strip()
+                 if len(error) > 1:
+                     error = error[0].title()+error[1:]+"."
+-                self.write({
++                ret = {
+                     'ok'   : resp[0] == 0,
+                     'error': error,
+-                })
+-                return
+-
+-            elif cmd == "backup-import":
+-                args  = ["mod-backup", "restore"]
+-                cdata = cdata.split(",")
+-                if cdata[0] == "1":
+-                    args.append("-d")
+-                if cdata[1] == "1":
+-                    args.append("-p")
+-                resp = yield gen.Task(run_command, args, None)
+-                error = resp[2].decode("utf-8", errors="ignore").strip()
+-                if len(error) > 1:
+-                    error = error[0].title()+error[1:]+"."
+-                self.write({
+-                    'ok'   : resp[0] == 0,
+-                    'error': error,
+-                })
+-                if resp[0] == 0:
+-                    IOLoop.instance().add_callback(restart_services, True, False)
++                }
++                if cmd == "backup-info" and resp[0] == 0:
++                    ret['backup'] = json.loads(resp[1].decode("utf-8"))
++                self.write(ret)
++                # The next boot puts the restored data in place
++                if cmd == "backup-import" and resp[0] == 0:
++                    IOLoop.instance().add_timeout(timedelta(seconds=1), self.reboot)
+                 return
+ 
+             else:
+@@ -592,7 +578,6 @@
+             # is the only way a new actuator list reaches mod-ui: the descriptor
+             # is read once, in Addressings.__init__, and never again.
+             if path not in ("bluetooth/name",
+-                            "jack-buffer-size",
+                             "config/pad_enabled",
+                             "config/launchpad_enabled"):
+                 self.write(False)
+@@ -2035,14 +2020,15 @@
+     def post(self, size):
+         size = int(size)
+ 
+-        # If running a real MOD, save this setting for next boot
+-        if IMAGE_VERSION is not None:
+-            with open("/data/jack-buffer-size", 'w') as fh:
++        newsize = set_jack_buffer_size(size)
++
++        # Save this setting for next boot, where S60jackd reads it
++        if newsize == size:
++            with open("/data/config/buffer_size", 'w') as fh:
+                 fh.write('%d\n' % size)
+ 
+             os_sync()
+ 
+-        newsize = set_jack_buffer_size(size)
+         self.write({
+             'ok'  : newsize == size,
+             'size': newsize,
+@@ -2474,7 +2460,7 @@
+             (r"/hello/?", Hello),
+ 
+             (r"/truebypass/(Left|Right)/(true|false)", TrueBypass),
+-            (r"/set_buffersize/(128|256)", SetBufferSize),
++            (r"/set_buffersize/(64|128)", SetBufferSize),
+             (r"/reset_xruns/", ResetXruns),
+             (r"/plugin_stats/", PluginStats),
+             (r"/switch_cpu_freq/", SwitchCpuFreq),

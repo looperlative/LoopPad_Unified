@@ -82,7 +82,7 @@ ieee80211n=1
 wmm_enabled=1
 auth_algs=1
 wpa=2
-wpa_passphrase=<generated on first boot>
+wpa_passphrase=looperlative
 wpa_key_mgmt=WPA-PSK
 rsn_pairwise=CCMP
 ```
@@ -92,7 +92,7 @@ Key fields to change:
 | Field           | Description                              |
 |-----------------|------------------------------------------|
 | `ssid`          | Network name visible to clients          |
-| `wpa_passphrase`| Password (8–63 characters)              |
+| `wpa_passphrase`| Password (8–63 characters), default `looperlative` |
 | `channel`       | WiFi channel (1–11; 6 avoids overlap)   |
 
 ### Switch to AP mode
@@ -110,10 +110,27 @@ Connect to the LoopPad from another device:
 ssh root@192.168.4.1
 ```
 
-### Persist across reboots
+### From the pad: hold the bank button
 
-`switch-network-mode` writes `ap` to `/data/config/network_mode`. The `S10network`
-init script reads that file at boot and calls `switch-network-mode ap` automatically.
+In both run modes, holding the bank-select button (bottom-right of the 4x4 pad)
+for 3 seconds or more and then releasing it switches to AP mode. A shorter press
+opens bank selection as usual. AP mode also moves eth0 to `10.42.1.1/24` with its
+own DHCP server, for a direct cable to a computer.
+
+- **pusa mode:** pusalp1 does this, and its WiFi LED shows the state.
+- **jack mode:** padd does this through `/usr/bin/looppad-wifi ap`. While WiFi
+  is in AP mode the bank-select LED blinks, in its usual bank colour.
+
+The AP passphrase can also be changed with the Looperlative SysEx, but only in
+pusa mode. In jack mode, edit `/data/config/hostapd.conf` over ssh.
+
+### AP mode lasts until the next reboot
+
+`switch-network-mode` writes `ap` to `/data/config/network_mode`, and `S10network`
+starts the AP from that file at boot. The looper application then switches back
+to client mode: pusalp1 every time it starts (pusa mode), padd the first time it
+starts in each boot (jack mode, `looppad-wifi boot-reset`). padd restarting
+mid-session, e.g. after a Control Surfaces change in the web UI, keeps the AP up.
 
 ---
 
@@ -133,13 +150,12 @@ switch-network-mode ap       # become an access point
 On first boot, `S05firstboot` copies default config templates to `/data/config/`:
 
 - `wpa_supplicant.conf` — placeholder credentials; **edit before connecting**
-- `hostapd.conf` — SSID `LoopPad`, with a **random passphrase generated on first
-  boot**, unique to this device. No two devices share one and none is in this
-  repo. Find it in any of three places:
-  - `looppad-ap-password.txt` on the card's FAT boot partition (readable from
-    any PC — the only route if you have no monitor and no network yet)
-  - the boot console, and `/var/log/messages`
-  - `/data/config/hostapd.conf` on the device, where you can change it
+- `hostapd.conf` — SSID `LoopPad`, passphrase `looperlative`. On every boot
+  `S05firstboot` also resets the passphrase to `looperlative` if it is still one
+  nobody chose: the `CHANGEME` placeholder, the old `looppad1234`, or the random
+  one an older image generated (recognised by matching the
+  `looppad-ap-password.txt` note it left on the boot partition, which is then
+  deleted). A passphrase set by the SysEx or by hand is left alone.
 
 To pre-configure WiFi before first boot, mount the data partition on the host and
 edit the files directly:

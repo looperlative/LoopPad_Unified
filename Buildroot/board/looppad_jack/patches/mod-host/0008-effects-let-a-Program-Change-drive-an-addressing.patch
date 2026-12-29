@@ -1,0 +1,292 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Tue, 18 Aug 2026 10:00:00 -0700
+Subject: [PATCH] effects: let a Program Change drive an addressing
+
+A footswitch that sends Program Change could not be assigned to anything.
+MIDI learn lives in the 0xB0 branch of the process loop; 0xC0 was handled
+earlier in a branch of its own that only ever queued POSTPONED_MIDI_PROGRAM_CHANGE
+for mod-ui, and every path out of it either queued that event or `continue`d,
+so a Program Change never reached the assignment lookup at all. The two things
+mod-ui does with it - load a pedalboard from the current bank, load a snapshot -
+were therefore the only two things a Program Change could ever do.
+
+This routes it through the same lookup as CC and pitchbend. The encoding is the
+one upstream already uses for pitchbend, which enters the CC assignment table as
+the out-of-range controller number 131: a Program Change enters it as
+MIDI_PROGRAM_AS_CC_BASE + program, one pseudo-controller per program number.
+The base is 256 rather than 128 because 128..255 is where pitchbend's 131
+already lives and a base of 128 would collide with it at program 3, so the two
+`controller` fields widen from uint8_t to uint16_t. Everything downstream is
+already generic: the protocol parses the controller with atoi(), and mod-ui
+writes it into a pedalboard as midi:controllerNumber with no range check on
+either side - which is how 131 has been surviving a save/load all along.
+
+NAVIGATION IS WHAT AN *UNBOUND* PROGRAM CHANGE MEANS. The queueing of
+POSTPONED_MIDI_PROGRAM_CHANGE moves below the lookup and fires only when nothing
+matched and nothing was learning. That is what lets one MIDI channel carry both:
+the programs bound to controls fire those controls, every other program still
+selects a snapshot or a pedalboard. Ordering it the other way round would make
+any program in the bank's range unusable as a control. Note also that the lookup
+now runs whatever g_monitored_midi_programs says, so a bound program works with
+navigation switched off - which is the default.
+
+A PROGRAM CHANGE CARRIES NO VALUE, and that constrains what it can be bound to.
+It is given mvalue 127 and UpdateValueFromMidi decides per port type what that
+means: a trigger fires (it already ignores the value, and unlike a CC there is
+no release message to fire it a second time), while a toggle and plugin bypass
+FLIP rather than latch - a fixed 127 would otherwise mean "always on" and a
+footswitch could never turn anything off. A continuous control has nothing to
+take from it and is left alone. MidiControllerFitsPort refuses such a binding at
+learn time instead, which reads as "that switch did not take" - learn stays
+armed - rather than as a binding that silently does nothing afterwards.
+
+The learn path also had to set channel and controller on the assignment *before*
+deriving the value, since UpdateValueFromMidi now reads the controller to tell a
+Program Change from a CC.
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -194,6 +194,14 @@ typedef struct {
+ // use pitchbend as midi cc, with an invalid MIDI controller number
+ #define MIDI_PITCHBEND_AS_CC 131
+ 
++/* Program Change joins CC and pitchbend in the assignment table, as one
++   pseudo-controller per program number. The base has to clear the whole 8-bit
++   range: 128..255 is where MIDI_PITCHBEND_AS_CC already lives, so a base of 128
++   would collide with it at program 3. Hence 16-bit controller fields. */
++#define MIDI_PROGRAM_AS_CC_BASE 256
++#define MIDI_PROGRAM_AS_CC(program) ((uint16_t)(MIDI_PROGRAM_AS_CC_BASE + (program)))
++#define IS_MIDI_PROGRAM_AS_CC(controller) ((controller) >= MIDI_PROGRAM_AS_CC_BASE)
++
+ // transport defaults
+ #define TRANSPORT_TICKS_PER_BEAT 1920.0
+ 
+@@ -552,7 +560,7 @@ typedef struct URIDS_T {
+ 
+ typedef struct MIDI_CC_T {
+     int8_t channel;
+-    uint8_t controller;
++    uint16_t controller;
+     float minimum;
+     float maximum;
+     int effect_id;
+@@ -592,7 +600,7 @@ typedef struct POSTPONED_MIDI_MAP_EVENT_T {
+     int effect_id;
+     const char* symbol;
+     int8_t channel;
+-    uint8_t controller;
++    uint16_t controller;
+     float value;
+     float minimum;
+     float maximum;
+@@ -2354,6 +2362,21 @@ static bool SetPortValue(port_t *port, float value, int effect_id, bool is_bypas
+     return true;
+ }
+ 
++/*
++ * A Program Change carries no value, so it can only drive a control that does
++ * not need one: a trigger, a toggle, or plugin bypass. Refusing the assignment
++ * at learn time leaves MIDI learn armed, which reads as "that switch did not
++ * take" rather than as a binding that silently does nothing afterwards.
++ */
++static bool MidiControllerFitsPort(const midi_cc_t* mcc, uint16_t controller)
++{
++    if (!IS_MIDI_PROGRAM_AS_CC(controller))
++        return true;
++    if (mcc->symbol != NULL && !strcmp(mcc->symbol, g_bypass_port_symbol))
++        return true;
++    return mcc->port != NULL && (mcc->port->hints & (HINT_TRIGGER | HINT_TOGGLE)) != 0;
++}
++
+ // FIXME merge most of this with SetPortValue
+ static float UpdateValueFromMidi(midi_cc_t* mcc, uint16_t mvalue, bool highres)
+ {
+@@ -2363,7 +2386,11 @@ static float UpdateValueFromMidi(midi_cc_t* mcc, uint16_t mvalue, bool highres)
+     {
+         effect_t *effect = &g_effects[mcc->effect_id];
+ 
+-        const bool bypassed = mvalue < mvaluediv;
++        // A Program Change carries no value, so a switch bound to bypass flips
++        // it rather than latching it to whatever a fixed value would decide.
++        const bool bypassed = IS_MIDI_PROGRAM_AS_CC(mcc->controller)
++                            ? (effect->bypass < 0.5f)
++                            : (mvalue < mvaluediv);
+         effect->bypass = bypassed ? 1.0f : 0.0f;
+ 
+         if (effect->enabled_index >= 0)
+@@ -2382,12 +2409,17 @@ static float UpdateValueFromMidi(midi_cc_t* mcc, uint16_t mvalue, bool highres)
+     }
+     else if (port->hints & HINT_TOGGLE)
+     {
+-        // toggle, always min or max
+-        value = mvalue >= mvaluediv ? port->max_value : port->min_value;
++        // toggle, always min or max - and a Program Change flips it, for the
++        // same reason bypass above flips
++        const bool on = IS_MIDI_PROGRAM_AS_CC(mcc->controller)
++                      ? (*(port->buffer) <= (port->min_value + port->max_value) * 0.5f)
++                      : (mvalue >= mvaluediv);
++
++        value = on ? port->max_value : port->min_value;
+ 
+         if (mcc->effect_id == GLOBAL_EFFECT_ID && !strcmp(mcc->symbol, g_rolling_port_symbol))
+         {
+-            if (mvalue >= mvaluediv)
++            if (on)
+             {
+                 jack_transport_start(g_jack_global_client);
+             }
+@@ -2399,6 +2431,13 @@ static float UpdateValueFromMidi(midi_cc_t* mcc, uint16_t mvalue, bool highres)
+             g_transport_reset = true;
+         }
+     }
++    else if (IS_MIDI_PROGRAM_AS_CC(mcc->controller))
++    {
++        // Nothing sensible to set on a continuous control from a message that
++        // carries no value. MidiControllerFitsPort refuses these at learn time,
++        // so this only catches a binding restored from a hand-edited pedalboard.
++        return *(port->buffer);
++    }
+     else
+     {
+         // get percentage by dividing by max MIDI value
+@@ -2500,12 +2539,11 @@ static bool UpdateGlobalJackPosition(enum UpdatePositionFlag flag, bool do_post)
+ static int ProcessGlobalClient(jack_nframes_t nframes, void *arg)
+ {
+     jack_midi_event_t event;
+-    uint8_t channel, controller;
+-    uint8_t status_nibble, channel_nibble;
+-    uint16_t mvalue;
++    uint8_t channel, status_nibble;
++    uint16_t controller, mvalue;
+     float value;
+     double dvalue;
+-    bool handled, highres, needs_post = false;
++    bool handled, learned, highres, needs_post = false;
+     enum UpdatePositionFlag pos_flag = UPDATE_POSITION_IF_CHANGED;
+ 
+ #ifdef HAVE_HYLIA
+@@ -2606,48 +2644,33 @@ static int ProcessGlobalClient(jack_nframes_t nframes, void *arg)
+ 
+         status_nibble = event.buffer[0] & 0xF0;
+ 
+-        // Handle MIDI program change
++        // Program Change, CC and Pitchbend all reduce to a (controller, value)
++        // pair and go through the one assignment lookup below. A Program Change
++        // has no value of its own and is given the maximum; what that means is
++        // decided per port type in UpdateValueFromMidi.
+         if (status_nibble == 0xC0)
+         {
+-            channel_nibble = (event.buffer[0] & 0x0F);
+-
+-            if (g_monitored_midi_programs[channel_nibble] && event.size == 2)
+-            {
+-                // Append to the queue
+-                postponed_event_list_data* const posteventptr = rtsafe_memory_pool_allocate_atomic(g_rtsafe_mem_pool);
+-
+-                  if (posteventptr)
+-                  {
+-                      posteventptr->event.type = POSTPONED_MIDI_PROGRAM_CHANGE;
+-                      posteventptr->event.program_change.program = event.buffer[1];
+-                      posteventptr->event.program_change.channel = channel_nibble;
+-
+-                      pthread_mutex_lock(&g_rtsafe_mutex);
+-                      list_add_tail(&posteventptr->siblings, &g_rtsafe_list);
+-                      pthread_mutex_unlock(&g_rtsafe_mutex);
+-
+-                      needs_post = true;
+-                }
+-            }
+-            else
+-            {
+-                // Wrong channel or size. Discard.
++            if (event.size != 2)
+                 continue;
+-            }
+-        } // endif MIDI program change
+-
+-        if (event.size != 3)
+-            continue;
+ 
+-        // check if it's a CC or Pitchbend event
+-        if (status_nibble == 0xB0)
++            controller = MIDI_PROGRAM_AS_CC(event.buffer[1]);
++            mvalue     = 127;
++            highres    = false;
++        }
++        else if (status_nibble == 0xB0)
+         {
++            if (event.size != 3)
++                continue;
++
+             controller = event.buffer[1];
+             mvalue     = event.buffer[2];
+             highres    = false;
+         }
+         else if (status_nibble == 0xE0)
+         {
++            if (event.size != 3)
++                continue;
++
+             controller = MIDI_PITCHBEND_AS_CC;
+             mvalue     = (event.buffer[2] << 7) | event.buffer[1];
+             highres    = true;
+@@ -2658,6 +2681,7 @@ static int ProcessGlobalClient(jack_nframes_t nframes, void *arg)
+         }
+ 
+         handled = false;
++        learned = false;
+         channel = (event.buffer[0] & 0x0F);
+ 
+         for (int j = 0; j < MAX_MIDI_CC_ASSIGN; j++)
+@@ -2701,16 +2725,19 @@ static int ProcessGlobalClient(jack_nframes_t nframes, void *arg)
+             float minimum, maximum;
+ 
+             pthread_mutex_lock(&g_midi_learning_mutex);
+-            if (g_midi_learning != NULL)
++            if (g_midi_learning != NULL && MidiControllerFitsPort(g_midi_learning, controller))
+             {
+                 effect_id = g_midi_learning->effect_id;
+                 symbol    = g_midi_learning->symbol;
+                 minimum   = g_midi_learning->minimum;
+                 maximum   = g_midi_learning->maximum;
+-                value     = UpdateValueFromMidi(g_midi_learning, mvalue, highres);
++                // set before the value is derived: UpdateValueFromMidi reads the
++                // controller to tell a Program Change from a CC
+                 g_midi_learning->channel    = channel;
+                 g_midi_learning->controller = controller;
++                value     = UpdateValueFromMidi(g_midi_learning, mvalue, highres);
+                 g_midi_learning = NULL;
++                learned = true;
+             }
+             else
+             {
+@@ -2741,6 +2768,29 @@ static int ProcessGlobalClient(jack_nframes_t nframes, void *arg)
+                 }
+             }
+         }
++
++        // Navigation is what an *unbound* Program Change means: load a
++        // pedalboard from the current bank, or a snapshot. A program bound to a
++        // control fires that control instead, which is what lets one channel
++        // carry both. Learning consumes the message for the same reason.
++        if (status_nibble == 0xC0 && !handled && !learned && g_monitored_midi_programs[channel])
++        {
++            // Append to the queue
++            postponed_event_list_data* const posteventptr = rtsafe_memory_pool_allocate_atomic(g_rtsafe_mem_pool);
++
++            if (posteventptr)
++            {
++                posteventptr->event.type = POSTPONED_MIDI_PROGRAM_CHANGE;
++                posteventptr->event.program_change.program = event.buffer[1];
++                posteventptr->event.program_change.channel = channel;
++
++                pthread_mutex_lock(&g_rtsafe_mutex);
++                list_add_tail(&posteventptr->siblings, &g_rtsafe_list);
++                pthread_mutex_unlock(&g_rtsafe_mutex);
++
++                needs_post = true;
++            }
++        }
+     }
+ 
+ #ifdef MOD_IO_PROCESSING_ENABLED

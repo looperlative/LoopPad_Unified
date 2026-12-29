@@ -1,0 +1,523 @@
+Pedal Collection: install signed pedals passed on by the browser
+
+POST /collection/install takes the three files of a package (package.json,
+package.sig, package.tar.gz) as the form fields info, signature and package.
+GET /collection/status says which board this is and what is installed.
+
+The signature is checked with Python alone, since the image has no crypto
+library, and the pedal is loaded in a throwaway process before it replaces
+anything. See mod/pedal_collection.py. The public key there belongs to
+PedalCollection/collect.py on the build PC.
+
+--- /dev/null
++++ b/mod/pedal_collection.py
+@@ -0,0 +1,426 @@
++# Installs pedals from the Looperlative Pedal Collection.
++#
++# The browser downloads a pedal from https://plugins.looperlative.com/ and
++# passes it on, so nothing about the upload is trusted until its signature has
++# been checked against PUBLIC_KEY. The private half is on the build PC only.
++# The tool that makes the packages is PedalCollection/collect.py.
++#
++# Order of work, so that a failure or a power cut at any point leaves either the
++# old pedal or the new one, whole:
++#   1. check the signature, then that the package is for this LoopPad
++#   2. unpack beside the plugin folder, on the same filesystem but out of LV2_PATH
++#   3. load it in a throwaway process: a pedal that crashes, crashes that
++#   4. exchange the old and new folders in one step
++# If the plugin library then does not accept the new pedal, they are exchanged back.
++
++import ctypes
++import hashlib
++import hmac
++import io
++import json
++import logging
++import os
++import re
++import shutil
++import subprocess
++import sys
++import tarfile
++
++from datetime import timedelta
++from tornado import gen
++from uuid import uuid4
++
++COLLECTION_VERSION = 1      # raise when packages need something older images lack
++FORMAT = 1
++CPU = "aarch64"
++MARKER = ".looppad-collection"      # S64datalv2 reads this too
++MAX_PACKAGE = 32 * 1024 * 1024
++MAX_UNPACKED = 64 * 1024 * 1024
++MAX_FILES = 500
++SPARE_SPACE = 16 * 1024 * 1024
++HOST_TIMEOUT = timedelta(seconds=20)
++BOARDS = (("radxa,rock-5c", "rock5c"), ("raspberrypi,4-", "pi4"))
++
++PUBLIC_KEY = (int(
++    "97a84073a70ae25174d405120c720591cd476043a3e9ca1178eeaa9f0d4cc6e5f04020d055d81539"
++    "6109d27b79d35e0a9e0b5e9916a0325f4d322ffbc27087f5d703df23af1af92870f426206f069991"
++    "5da0eab56b12b51c2a050070a2cff7459b1b980e71e60ace23c733747238e0577229bdd1b6a08655"
++    "b846f294a112bffdbbb23a02f2e86e2c550a807a1a7d5c0c42273d53c8922bb3185e0ab4429432a6"
++    "1d10cc04dd684c512a1e2acc14e80b66ef056e992a01ca7d1ad711696821dfee52f1f2d0c752e99d"
++    "80f055c550f977451cbb86c8800627c11542817c617cbb0cb8fc4c38b85a9b76ea16dfe4555d6c6d"
++    "7f739f3e8b78b52958c75eab9a8cba645d90f0a9c8f3c83317b04801c4545cbb8ea02e43c2b2a1ad"
++    "adf285fdf86200320eaa70d93926c18cc0466166ef443c546c52073e75624ae6f3ad1af61e2abf88"
++    "8dddac25d3759c1acaf3a0b1d40c5d0e2bcfd2848da002b5dd9392f0d2d2360cfaf3661c4c9f1045"
++    "27072d781a4ef8c50e4c19ae86cc3e8cd8c8ab664f3ea0c7"
++    , 16), 65537)
++
++# Prints the URI of every plugin the given libraries really provide.
++TRIAL = """
++import ctypes, os, signal, sys
++signal.alarm(20)
++for path in sys.argv[1:]:
++    try:
++        find = ctypes.CDLL(path, mode=os.RTLD_NOW).lv2_descriptor
++    except AttributeError:
++        continue
++    find.restype = ctypes.POINTER(ctypes.c_char_p)
++    find.argtypes = [ctypes.c_uint32]
++    for index in range(1000):
++        found = find(index)
++        if not found:
++            break
++        print(found[0].decode(), flush=True)
++os._exit(0)
++"""
++
++
++class CollectionError(Exception):
++    """code is for the web page to act on, the message is for people."""
++    def __init__(self, code, message):
++        Exception.__init__(self, message)
++        self.code = code
++
++
++# --- signature: RSA-PSS, SHA-256, 32 byte salt -------------------------------
++def _mgf1(seed, length):
++    out = b""
++    for i in range((length + 31) // 32):
++        out += hashlib.sha256(seed + i.to_bytes(4, "big")).digest()
++    return out[:length]
++
++
++def signature_ok(message, signature, key):
++    n, e = key
++    size = (n.bit_length() + 7) // 8
++    if len(signature) != size:
++        return False
++    s = int.from_bytes(signature, "big")
++    if s >= n:
++        return False
++    bits = n.bit_length() - 1
++    length = (bits + 7) // 8
++    value = pow(s, e, n)
++    if value.bit_length() > bits:
++        return False
++    em = value.to_bytes(length, "big")
++    masked, digest = em[:-33], em[-33:-1]
++    if em[-1] != 0xBC:
++        return False
++    db = bytearray(a ^ b for a, b in zip(masked, _mgf1(digest, len(masked))))
++    db[0] &= 0xFF >> (8 * length - bits)
++    if any(db[:-33]) or db[-33] != 1:
++        return False
++    expected = hashlib.sha256(b"\0" * 8 + hashlib.sha256(message).digest() + bytes(db[-32:]))
++    return hmac.compare_digest(digest, expected.digest())
++
++
++# --- the package -------------------------------------------------------------
++def board():
++    try:
++        with open("/proc/device-tree/compatible", "rb") as fh:
++            names = fh.read().decode("ascii", "replace").split("\0")
++    except OSError:
++        return ""
++    for prefix, name in BOARDS:
++        if any(n.startswith(prefix) for n in names):
++            return name
++    return ""
++
++
++def number(version):
++    return tuple(int(x) for x in version.split("."))
++
++
++def check_package(info_bytes, signature, package, this_board, key=PUBLIC_KEY):
++    """The signed details, once everything about the upload has been checked."""
++    if not signature_ok(info_bytes, signature, key):
++        raise CollectionError("signature", "This file is damaged or is not from the Looperlative "
++                              "Pedal Collection. Nothing was installed.")
++    try:
++        info = json.loads(info_bytes.decode("utf-8"))
++        if info["format"] != FORMAT or info["min_collection"] > COLLECTION_VERSION:
++            raise CollectionError("too_new", "This pedal needs newer LoopPad software. "
++                                  "Update the LoopPad first.")
++        sane = (re.match(r"^[A-Za-z0-9][A-Za-z0-9_-]*\Z", info["id"])
++                and re.match(r"^[0-9]+\.[0-9]+\Z", info["version"])
++                and re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.lv2\Z", info["bundle"])
++                and info["uris"] and all(isinstance(u, str) for u in info["uris"]))
++        fits = info["cpu"] == CPU and this_board in info["boards"]
++        size, digest = info["size"], info["sha256"]
++    except (KeyError, TypeError, ValueError):
++        sane = False
++    if not sane:
++        raise CollectionError("invalid", "This pedal's details could not be read.")
++    if not fits:
++        raise CollectionError("board", "This pedal is not made for this LoopPad.")
++    if len(package) != size or hashlib.sha256(package).hexdigest() != digest:
++        raise CollectionError("damaged", "The download is damaged. Please try again.")
++    return info
++
++
++def unpack(package, bundle, out):
++    """Unpack into out, which must end up holding just the one bundle folder."""
++    bad = CollectionError("invalid", "This pedal's package is not valid.")
++    total, seen = 0, set()
++    try:
++        with tarfile.open(fileobj=io.BytesIO(package), mode="r:gz") as tar:
++            for member in tar:
++                parts = member.name.split("/")
++                if (parts[0] != bundle or any(p in ("", ".", "..") or p[0] == "." for p in parts)
++                        or not (member.isreg() or member.isdir())
++                        or member.name in seen or len(seen) >= MAX_FILES):
++                    raise bad
++                seen.add(member.name)
++                total += member.size
++                if total > MAX_UNPACKED:
++                    raise bad
++                path = os.path.join(out, member.name)
++                if member.isdir():
++                    os.makedirs(path, exist_ok=True)
++                    continue
++                os.makedirs(os.path.dirname(path), exist_ok=True)
++                with open(path, "xb") as fh:
++                    shutil.copyfileobj(tar.extractfile(member), fh)
++    except (tarfile.TarError, EOFError, ValueError):
++        raise bad
++    path = os.path.join(out, bundle)
++    if not os.path.isfile(os.path.join(path, "manifest.ttl")):
++        raise bad
++    return path
++
++
++def set_modes(path):
++    for folder, _, files in os.walk(path):
++        os.chmod(folder, 0o755)
++        for name in files:
++            os.chmod(os.path.join(folder, name), 0o644)
++
++
++def trial_load(path):
++    """URIs of the plugins that load, found out in another process."""
++    proc = subprocess.run([sys.executable or "python3", "-I", "-c", TRIAL] + libraries(path),
++                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
++                          stderr=subprocess.PIPE, timeout=30)
++    if proc.returncode != 0:
++        logging.error("[collection] trial load failed (%d): %s", proc.returncode,
++                      proc.stderr.decode("utf-8", "replace")[-500:])
++        return set()
++    return set(proc.stdout.decode("utf-8", "replace").split())
++
++
++# --- installing ---------------------------------------------------------------
++def exchange(a, b):
++    """Swap two folders in one step (Linux renameat2, RENAME_EXCHANGE)."""
++    libc = ctypes.CDLL(None, use_errno=True)
++    if libc.renameat2(-100, os.fsencode(a), -100, os.fsencode(b), 2) != 0:
++        err = ctypes.get_errno()
++        raise OSError(err, os.strerror(err), a)
++
++
++def libraries(path):
++    return [os.path.join(d, n) for d, _, names in os.walk(path) for n in names
++            if n.endswith(".so")]
++
++
++def same_file(a, b):
++    try:
++        with open(a, "rb") as fa, open(b, "rb") as fb:
++            return fa.read() == fb.read()
++    except OSError:
++        return False
++
++
++def keep_same_libraries(new, target):
++    """Carry unchanged libraries over as the very same files, so that stuck() can
++    still recognise them in mod-host's memory after they have been moved."""
++    for lib in libraries(new):
++        old = os.path.join(target, os.path.relpath(lib, new))
++        if same_file(lib, old):
++            os.remove(lib)
++            os.link(old, lib)
++
++
++def stuck(new, target):
++    """True if mod-host would go on running old code after new replaces target.
++
++    Many pedals are linked with -z nodelete, so mod-host keeps their code until
++    it ends, and dlopen goes by the path: asked for the same path again, it gives
++    back the old code. So the collection's packages have the version in the
++    library's name, and this only finds pedals that got here some other way."""
++    changed = set()
++    for lib in libraries(new):
++        old = os.path.join(target, os.path.relpath(lib, new))
++        if os.path.isfile(old) and not os.path.samefile(lib, old):
++            changed.add(os.stat(old).st_ino)
++    for pid in os.listdir("/proc") if changed else []:
++        if pid.isdigit() and int(pid) != os.getpid():
++            try:
++                with open("/proc/%s/maps" % pid) as fh:
++                    # address perms offset dev inode path
++                    if any(".so" in x and int(x.split(None, 5)[4]) in changed for x in fh):
++                        return True
++            except OSError:
++                pass
++    return False
++
++
++def installed(plugin_dir):
++    """The pedals here that came from the collection."""
++    out = []
++    for bundle in sorted(os.listdir(plugin_dir)) if os.path.isdir(plugin_dir) else []:
++        try:
++            with open(os.path.join(plugin_dir, bundle, MARKER)) as fh:
++                info = json.load(fh)
++            out.append({"id": info["id"], "version": info["version"], "bundle": bundle})
++        except (OSError, ValueError, KeyError, TypeError):
++            pass
++    return out
++
++
++class Installer(object):
++    """host is mod-ui's Host. plugins_in(bundle path) gives a list of URIs,
++    plugin_info(uri) gives details or raises if the plugin is not installed."""
++    def __init__(self, host, plugin_dir, plugins_in, plugin_info):
++        self.host = host
++        self.plugin_dir = os.path.realpath(plugin_dir)
++        # A sibling: same filesystem, so folders can be exchanged, but not in LV2_PATH.
++        self.work_dir = os.path.join(os.path.dirname(self.plugin_dir), ".collection-work")
++        self.plugins_in = plugins_in
++        self.plugin_info = plugin_info
++        self.busy = False
++
++    def check_unused(self, uris):
++        if any(p["uri"] in uris for p in self.host.plugins.values()):
++            raise CollectionError("in_use", "This pedal is on the current pedalboard. Remove it, "
++                                  "or open another pedalboard, and try again.")
++
++    def check_existing(self, info, target):
++        """Version now installed, or None. Raises if it must not be replaced."""
++        current = None
++        for uri in info["uris"]:
++            try:
++                plugin = self.plugin_info(uri)
++            except Exception:
++                continue
++            where = os.path.realpath(os.path.dirname(plugin["binary"]))
++            if where != target and not where.startswith(target + os.sep):
++                raise CollectionError("conflict", "This pedal is already installed in another "
++                                      "folder, %s. Remove that copy first." % where)
++            version = "%d.%d" % (plugin["minorVersion"], plugin["microVersion"])
++            if current is None or number(version) > number(current):
++                current = version
++        if os.path.lexists(target):
++            if os.path.islink(target) or not os.path.isdir(target):
++                raise CollectionError("conflict", "%s is in the way." % target)
++            there = self.plugins_in(target)
++            if there and not set(there) & set(info["uris"]):
++                raise CollectionError("conflict", "A different pedal already uses the folder %s."
++                                      % info["bundle"])
++        if current is not None and number(current) > number(info["version"]):
++            raise CollectionError("older", "Version %s is installed, which is newer than %s."
++                                  % (current, info["version"]))
++        return current
++
++    @gen.coroutine
++    def tell_host(self, func, *args):
++        ok, data = yield gen.with_timeout(HOST_TIMEOUT, gen.Task(func, *args))
++        raise gen.Return((ok, data or []))
++
++    @gen.coroutine
++    def unload(self, target):
++        ok, data = yield self.tell_host(self.host.remove_bundle, target, True, None)
++        if not ok and data != "Bundle not loaded":
++            raise CollectionError("in_use", str(data))
++        raise gen.Return(data if ok else [])
++
++    @gen.coroutine
++    def install(self, info_bytes, signature, package, this_board):
++        if self.busy:
++            raise CollectionError("busy", "Another pedal is being installed. Try again shortly.")
++        self.busy = True
++        try:
++            info = check_package(info_bytes, signature, package, this_board)
++            result = yield self.install_checked(info, package)
++        except OSError as err:
++            logging.exception("[collection] install failed")
++            raise CollectionError("disk", "The pedal could not be saved: %s." % err.strerror)
++        except gen.TimeoutError:
++            logging.exception("[collection] mod-host did not answer")
++            raise CollectionError("host", "The audio engine did not answer. Restart the LoopPad.")
++        finally:
++            shutil.rmtree(self.work_dir, ignore_errors=True)
++            self.busy = False
++        raise gen.Return(result)
++
++    @gen.coroutine
++    def install_checked(self, info, package):
++        uris = set(info["uris"])
++        target = os.path.join(self.plugin_dir, info["bundle"])
++        self.check_unused(uris)
++        previous = self.check_existing(info, target)
++
++        shutil.rmtree(self.work_dir, ignore_errors=True)
++        work = os.path.join(self.work_dir, str(uuid4()))
++        os.makedirs(work, 0o755)
++        disk = os.statvfs(work)
++        if disk.f_bavail * disk.f_frsize < MAX_UNPACKED + SPARE_SPACE:
++            raise CollectionError("space", "There is not enough free space on this LoopPad.")
++        new = unpack(package, info["bundle"], work)
++        if set(self.plugins_in(new)) != uris or not uris <= trial_load(new):
++            raise CollectionError("unusable", "This pedal does not work on this LoopPad. "
++                                  "Nothing was changed.")
++        with open(os.path.join(new, MARKER), "w") as fh:
++            json.dump({"id": info["id"], "version": info["version"]}, fh)
++            fh.write("\n")
++        replacing = os.path.isdir(target)
++        if replacing:
++            keep_same_libraries(new, target)
++        if replacing and stuck(new, target):
++            raise CollectionError("restart", "The old version of this pedal is still in memory. Open a "
++                                  "pedalboard that does not use it, restart the LoopPad, and try "
++                                  "again.")
++        set_modes(new)
++        os.sync()
++
++        removed = []
++        if replacing:
++            removed = yield self.unload(target)
++        swapped = False
++        try:
++            self.check_unused(uris)         # nobody added it while we waited
++            if replacing:
++                exchange(new, target)
++            else:
++                os.rename(new, target)
++            swapped = True
++            ok, added = yield self.tell_host(self.host.add_bundle, target)
++            if not ok or not uris <= set(added):
++                raise CollectionError("unusable", "The LoopPad did not accept this pedal. "
++                                      "Nothing was changed.")
++        except Exception:
++            yield self.put_back(new, target, replacing, swapped)
++            raise
++        os.sync()
++        logging.info("[collection] installed %s %s", info["id"], info["version"])
++        raise gen.Return({"id": info["id"], "version": info["version"], "previous": previous,
++                          "installed": sorted(added),
++                          "removed": sorted(set(removed) - set(added))})
++
++    @gen.coroutine
++    def put_back(self, new, target, replacing, swapped):
++        """Files first: they are what counts if mod-host has stopped answering."""
++        if swapped and replacing:
++            exchange(new, target)
++            os.sync()
++        try:
++            try:
++                if swapped:
++                    yield self.unload(target)       # found by its path, whatever is in it
++            finally:
++                if swapped and not replacing:
++                    os.rename(target, new)
++                    os.sync()
++            if replacing:
++                yield self.tell_host(self.host.add_bundle, target)
++        except (CollectionError, gen.TimeoutError):
++            logging.exception("[collection] could not reload the previous pedal")
+--- a/mod/webserver.py
++++ b/mod/webserver.py
+@@ -46,13 +46,17 @@
+     get_hardware_descriptor, get_unique_name, os_sync, symbolify,
+ )
+ from mod.bank import list_banks, save_banks, remove_pedalboard_from_banks
++from mod.pedal_collection import (
++    COLLECTION_VERSION, CollectionError, Installer as CollectionInstaller,
++    MAX_PACKAGE, board as looppad_board, installed as collection_installed,
++)
+ from mod.procstats import collect as collect_proc_stats
+ from mod.session import SESSION
+ from modtools.utils import (
+     kPedalboardInfoUserOnly, kPedalboardInfoFactoryOnly, kPedalboardInfoBoth,
+     init as lv2_init, cleanup as lv2_cleanup,
+     get_plugin_list, get_all_plugins, get_plugin_info, get_non_cached_plugin_info,
+-    get_plugin_gui, get_plugin_gui_mini,
++    get_plugin_gui, get_plugin_gui_mini, list_plugins_in_bundle,
+     get_all_pedalboards, get_all_user_pedalboard_names, get_broken_pedalboards, get_pedalboard_info,
+     get_jack_buffer_size,
+     has_pedalboard_cache, reset_get_all_pedalboards_cache, update_cached_pedalboard_version,
+@@ -751,6 +755,51 @@
+             callback()
+         install_package(os.path.join(DOWNLOAD_TMP_DIR, basename), on_finish)
+ 
++class CollectionStatus(JsonRequestHandler):
++    """What the Pedal Collection page needs to know about this LoopPad."""
++    def get(self):
++        self.set_header("Cache-Control", "no-store")
++        self.write({
++            'ok'        : True,
++            'collection': COLLECTION_VERSION,
++            'board'     : looppad_board(),
++            'pedals'    : collection_installed(LV2_PLUGIN_DIR),
++        })
++
++class CollectionInstall(JsonRequestHandler):
++    """Takes the three files of a package as a form: info, signature, package."""
++    installer = None
++
++    @gen.coroutine
++    def post(self):
++        # Other web sites must not be able to install things through the user's browser.
++        origin = self.request.headers.get("Origin")
++        if origin is not None and origin.split("://", 1)[-1] != self.request.host:
++            raise web.HTTPError(403)
++
++        cls = CollectionInstall
++        if cls.installer is None:
++            cls.installer = CollectionInstaller(SESSION.host, LV2_PLUGIN_DIR,
++                                                list_plugins_in_bundle, get_plugin_info)
++        try:
++            try:
++                info, signature, package = [self.request.files[name][0]['body']
++                                            for name in ('info', 'signature', 'package')]
++            except (KeyError, IndexError):
++                raise CollectionError("invalid", "The upload is incomplete.")
++            if len(package) > MAX_PACKAGE or len(info) > 65536:
++                raise CollectionError("invalid", "The upload is too large.")
++            resp = yield cls.installer.install(info, signature, package, looppad_board())
++        except CollectionError as err:
++            logging.warning("[collection] refused (%s): %s", err.code, err)
++            self.write({'ok': False, 'code': err.code, 'error': str(err)})
++            return
++
++        resp['ok'] = True
++        reset_get_all_pedalboards_cache(kPedalboardInfoBoth)
++        SESSION.msg_callback("rescan " + b64encode(json.dumps(resp).encode("utf-8")).decode("utf-8"))
++        self.write(resp)
++
+ class EffectBulk(JsonRequestHandler):
+     def prepare(self):
+         if "application/json" in self.request.headers.get("Content-Type"):
+@@ -2305,6 +2354,9 @@
+             (r"/resources/(.*)", EffectResource),
+ 
+             # plugin management
++            (r"/collection/status/?", CollectionStatus),
++            (r"/collection/install/?", CollectionInstall),
++
+             (r"/effect/add/*(/[A-Za-z0-9_/]+[^/])/?", EffectAdd),
+             (r"/effect/remove/*(/[A-Za-z0-9_/]+[^/])/?", EffectRemove),
+             (r"/effect/get", EffectGet),

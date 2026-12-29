@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * lp_midi -- see lp_midi.h.
  */
 
@@ -17,7 +22,6 @@
 #include "lp_midi.h"
 
 #define CARDS_FILE	"/proc/asound/cards"
-#define DEVICE_MATCH	"launchpad"
 
 /*
  * From <sound/asound.h>. Declared here rather than pulled in, so this file
@@ -88,7 +92,7 @@ void lp_midi_close(struct lp_midi *m)
  * both: a line that starts "<n> [" opens a new card, and every line up to the
  * next one belongs to it.
  */
-static int find_launchpad_card(void)
+int lp_midi_find_card(const char *match)
 {
     FILE *f = fopen(CARDS_FILE, "r");
     if (f == NULL)
@@ -118,7 +122,7 @@ static int find_launchpad_card(void)
 		cur = (int) n;
 	}
 
-	if (cur >= 0 && strcasestr(line, DEVICE_MATCH) != NULL)
+	if (cur >= 0 && strcasestr(line, match) != NULL)
 	    found = cur;
     }
 
@@ -135,7 +139,7 @@ static int find_launchpad_card(void)
  * to set a preference on the card's control device and then open the rawmidi
  * node; the preference applies to the next open and is not sticky.
  */
-static int open_subdevice(int card, int sub)
+int lp_midi_open_port(int card, int sub)
 {
     char path[64];
 
@@ -163,7 +167,7 @@ int lp_midi_scan(struct lp_midi *m)
     if (m->port[0].fd >= 0)
 	return 0;
 
-    int card = find_launchpad_card();
+    int card = lp_midi_find_card(LP_DEVICE_MATCH);
     if (card < 0)
 	return 0;
 
@@ -179,7 +183,7 @@ int lp_midi_scan(struct lp_midi *m)
     if (stat(path, &st) != 0)
 	return 0;
 
-    int fd0 = open_subdevice(card, 0);
+    int fd0 = lp_midi_open_port(card, 0);
     if (fd0 < 0)
     {
 	/* EBUSY: something else holds the port. Retry silently next scan. */
@@ -197,7 +201,7 @@ int lp_midi_scan(struct lp_midi *m)
      * enumerated only one interface, still works for LEDs and may still be the
      * one sending notes. Not being able to open it is not a failure.
      */
-    m->port[1].fd = open_subdevice(card, 1);
+    m->port[1].fd = lp_midi_open_port(card, 1);
 
     printf("lp_midi: Launchpad found on card %d (%s), %d port(s) open\n",
 	   card, path, m->port[1].fd >= 0 ? 2 : 1);

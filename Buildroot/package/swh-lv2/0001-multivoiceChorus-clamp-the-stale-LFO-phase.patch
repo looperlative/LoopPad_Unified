@@ -1,0 +1,98 @@
+multivoiceChorus: clamp the stale LFO phase, and widen the peak positions
+
+Raising "Number of voices" above 1 on a chorus that has been running at 1
+voice permanently replaces its output with NaN, which then propagates
+through everything downstream and silences the whole chain until the
+pedalboard is reloaded.
+
+next_peak_pos[] is only refreshed inside the `laws > 0` branches, so while
+voices == 1 (laws == 0) it keeps whatever value activate() left there while
+`count` runs away from it.  The first sample after the voice count goes up
+computes
+
+	n_ph = (law_p - abs(next_peak_pos[t] - count)) / law_p
+
+from that stale position, so n_ph lands far outside its intended [0,1] and
+f_sin_sq() is handed an argument of many thousands of radians.  f_sin_sq()
+is an 11th-order Taylor series that only converges near zero; at that
+magnitude it overflows to infinity.  dp_targ[] therefore goes infinite, and
+
+	dp_curr[t] = 0.9f*dp_curr[t] + 0.1f*dp_targ[t]
+
+is a persistent one-pole state, so the infinity (and the NaN it becomes)
+latches for the lifetime of the instance.  Feeding it back a finite target
+never recovers it.
+
+Clamp the peak distance to one law period.  n_ph is then always in [0,1],
+f_sin_sq() always sees at most pi radians, and a stale peak simply reads as
+"maximally far from the peak" for the few samples it takes the laws to be
+reseeded.  Output for a chorus instantiated at its final voice count is
+bit-identical to before.
+
+While here, make the peak-position arrays `long` to match `count`.  They
+were `unsigned int` while `count + law_p` is `long`, so the stored positions
+truncated after 2^32 samples - about 24.8 hours at 48 kHz - after which the
+distance was permanently larger than law_p and the modulation quietly died.
+The old code also passed that `long` difference to abs(), which takes an
+int.
+
+Signed-off-by: Bob Amstadt <bob@amstadt.com>
+
+--- a/plugins/multivoice_chorus-swh.lv2/plugin.xml
++++ b/plugins/multivoice_chorus-swh.lv2/plugin.xml
+@@ -32,8 +32,8 @@
+ delay_tbl = calloc(sizeof(float), delay_size);
+ delay_pos = 0;
+ 
+-prev_peak_pos = malloc(sizeof(unsigned int) * MAX_LAWS);
+-next_peak_pos = malloc(sizeof(unsigned int) * MAX_LAWS);
++prev_peak_pos = malloc(sizeof(long) * MAX_LAWS);
++next_peak_pos = malloc(sizeof(long) * MAX_LAWS);
+ prev_peak_amp = malloc(sizeof(float) * MAX_LAWS);
+ next_peak_amp = malloc(sizeof(float) * MAX_LAWS);
+ dp_targ = malloc(sizeof(float) * MAX_LAWS);
+@@ -44,8 +44,8 @@
+ 
+     <callback event="activate"><![CDATA[
+ memset(delay_tbl, 0, sizeof(float) * delay_size);
+-memset(prev_peak_pos, 0, sizeof(unsigned int) * MAX_LAWS);
+-memset(next_peak_pos, 0, sizeof(unsigned int) * MAX_LAWS);
++memset(prev_peak_pos, 0, sizeof(long) * MAX_LAWS);
++memset(next_peak_pos, 0, sizeof(long) * MAX_LAWS);
+ memset(prev_peak_amp, 0, sizeof(float) * MAX_LAWS);
+ memset(next_peak_amp, 0, sizeof(float) * MAX_LAWS);
+ memset(dp_targ, 0, sizeof(float) * MAX_LAWS);
+@@ -110,8 +110,21 @@
+ 	out = input[pos];
+ 	if (count % 16 < laws) {
+ 		unsigned int t = count % 16;
++		// Distance from the peak, clamped to one law period.  The peak
++		// positions are only refreshed while laws > 0, so after a spell
++		// at one voice they are arbitrarily far behind count; without
++		// the clamp the phase leaves [0,1], f_sin_sq() (a Taylor series
++		// that only converges near zero) overflows to infinity, and the
++		// dp_curr smoother below latches that infinity forever.
++		long peak_dist = next_peak_pos[t] - count;
++		if (peak_dist < 0) {
++			peak_dist = -peak_dist;
++		}
++		if (peak_dist > law_p) {
++			peak_dist = law_p;
++		}
+ 		// Calculate sinus phases
+-		float n_ph = (float)(law_p - abs(next_peak_pos[t] - count))/law_p;
++		float n_ph = (float)(law_p - peak_dist)/(float)law_p;
+ 		float p_ph = n_ph + 0.5f;
+ 		if (p_ph > 1.0f) {
+ 			p_ph -= 1.0f;
+@@ -203,8 +216,8 @@
+     <instance-data label="delay_pos" type="unsigned int"/>
+     <instance-data label="delay_size" type="unsigned int"/>
+     <instance-data label="delay_mask" type="unsigned int"/>
+-    <instance-data label="prev_peak_pos" type="unsigned int *"/>
+-    <instance-data label="next_peak_pos" type="unsigned int *"/>
++    <instance-data label="prev_peak_pos" type="long *"/>
++    <instance-data label="next_peak_pos" type="long *"/>
+     <instance-data label="prev_peak_amp" type="float *"/>
+     <instance-data label="next_peak_amp" type="float *"/>
+     <instance-data label="dp_targ" type="float *"/>

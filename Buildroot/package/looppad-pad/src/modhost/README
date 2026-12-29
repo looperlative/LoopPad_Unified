@@ -1,0 +1,38 @@
+Vendored verbatim from mod-host. Do not edit these by hand.
+
+    sys_host.h        mod-host src/sys_host.h
+    mod-semaphore.h   mod-host src/mod-semaphore.h
+
+Source commit: f14a230bf48b42035406d2b2dca038efa4d2abca
+                (MOD_HOST_VERSION in package/mod-host/mod-host.mk)
+
+WHY COPIES AT ALL. padd and mod-host are separate packages built from separate
+trees, and there is no staging header to share -- mod-host installs a binary,
+not a library. These two headers are the entire wire contract for the /sys_msgs
+shared-memory channel, so both ends must be built from the same text.
+
+WHAT DEPENDS ON THEM AGREEING. sys_serial_shm_data_channel embeds a sem_t by
+value at offset 0 and sizes its ring buffer as 8192 - sizeof(sem_t) - 8. If the
+two sides disagree about sizeof(sem_t), they compute different head/tail offsets
+into the same mapping and the ring is corrupt from the first message, with no
+error on either side -- just wrong bytes. src/sysmsg.c carries a _Static_assert
+on the total size to catch the obvious half of that at build time.
+
+The moving part is mod-semaphore.h line 4, which swaps sem_t for a 4-byte futex
+struct when __MOD_DEVICES__ is defined on GCC < 9. We do not define
+__MOD_DEVICES__ for mod-host (see package/mod-host/mod-host.mk and its patch
+0004) and padd does not define it either, so both get glibc's sem_t.
+
+WHEN MOD_HOST_VERSION IS BUMPED, re-copy both files and re-check:
+
+  - sizeof(sem_t) still agrees, i.e. the guard on mod-semaphore.h:4 is still
+    keyed on __MOD_DEVICES__ and not on something we do define;
+  - the sys_serial_event_type enum has not renumbered anything padd handles;
+  - patches 0004 and 0005 still apply, and 0005's addition to sys_host.h
+    (sys_serial_event_type_led_rgb, plus its case in sys_serial_read) is
+    present in the copy here as well as in mod-host.
+
+That last one matters most: an event type mod-host can send but padd's
+sys_serial_read() does not whitelist falls into the default case, which advances
+the ring tail by a single byte into the middle of a frame. Nothing after that
+decodes, and only a padd restart clears it.

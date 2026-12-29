@@ -21,8 +21,7 @@
 # then NaN output once the URI is forced to match. See build-plugins.sh.
 #
 # modgui assets are NOT in the source fork (its bundles carry TTL only); they
-# live in mod-lv2-data/plugins-fixed. Only 18 of the 36 plugins have one, so
-# the rest build fine but render with generic controls.
+# live in mod-lv2-data: 18 of the 36 in plugins-fixed, the other 18 in plugins.
 
 set -euo pipefail
 
@@ -76,6 +75,13 @@ for p in ${PLUGINS}; do
         if [ -f "${out}/modgui.ttl" ] && ! grep -q 'modgui.ttl' "${out}/manifest.ttl"; then
             cp "${MODDATA}/${bundle}/manifest.ttl" "${out}/manifest.ttl"
         fi
+        withgui=$((withgui+1))
+    elif [ -f "${MODDATA}/../plugins/${bundle}/modgui.ttl" ]; then
+        # Only the UI. The manifest over there also lists a default-preset.ttl
+        # this fork does not have, so ours stays and basic-modgui/apply.py adds
+        # the reference to modgui.ttl.
+        cp -r "${MODDATA}/../plugins/${bundle}/modgui" \
+              "${MODDATA}/../plugins/${bundle}/modgui.ttl" "${out}/"
         withgui=$((withgui+1))
     fi
     built=$((built+1))

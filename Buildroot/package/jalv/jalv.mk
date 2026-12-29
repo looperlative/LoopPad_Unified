@@ -26,7 +26,7 @@ JALV_SITE = https://download.drobilla.net
 JALV_SOURCE = jalv-$(JALV_VERSION).tar.xz
 JALV_LICENSE = ISC
 JALV_LICENSE_FILES = COPYING
-JALV_DEPENDENCIES = host-pkgconf jack1 lilv lv2 serd sord sratom
+JALV_DEPENDENCIES = host-pkgconf jack2 lilv lv2 serd sord sratom
 
 # Headless device: no GUI toolkits, and suil is not packaged in Buildroot
 # anyway. portaudio is irrelevant since we drive JACK on the CS4270 card.

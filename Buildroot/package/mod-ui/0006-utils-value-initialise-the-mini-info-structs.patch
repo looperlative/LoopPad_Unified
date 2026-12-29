@@ -1,0 +1,66 @@
+From: LoopPad_Jack
+Subject: [PATCH] utils: value-initialise the mini info structs
+
+`new PluginInfo_Mini` on a trivial aggregate default-initialises it, which
+leaves every member indeterminate. The modgui block then does:
+
+    if (LilvNode* const modgui_scrn = lilv_world_get(w, modguigui,
+                                                     ns.modgui_screenshot, nullptr))
+    {
+        info->gui.screenshot = lilv_file_abspath(...);
+    }
+    if (info->gui.screenshot == nullptr)
+        info->gui.screenshot = nc;
+
+The guard is meant to catch "the plugin has a modgui but declares no
+screenshot". It cannot: when the node is absent the field was never written,
+so the `== nullptr` test reads uninitialised memory, almost never compares
+equal, and the garbage pointer survives into PluginInfo_Mini.gui.
+
+modtools/utils.py then hands that record to ctypes, which calls strlen() on
+the c_char_p to build a Python bytes object, and mod-ui dies with SIGSEGV.
+The Python traceback is in structToDict via get_all_plugins, i.e. the
+/effect/list endpoint, which is what a browser fetches to draw the plugin
+sidebar -- so the web UI dies the moment anyone opens it.
+
+Any plugin whose modgui omits modgui:screenshot or modgui:thumbnail triggers
+it. Every plugin shipped in this image declares both, which is why this has
+not been seen before; a locally installed plugin in /data/mod/lv2 that leaves
+them out takes the whole UI down.
+
+Whether it faults at all depends on what happens to be on the heap, so it
+presents as an intermittent crash rather than a clean failure.
+
+Adding () value-initialises the aggregate, so every member starts as nullptr
+and the existing `== nullptr` guards do what they were written to do. The
+same defect is in the other two allocations of this kind in this file.
+
+--- a/utils/utils_lilv.cpp
++++ b/utils/utils_lilv.cpp
+@@ -1546,7 +1546,7 @@
+ 
+     // --------------------------------------------------------------------------------------------------------
+ 
+-    PluginInfo_Mini* const info = new PluginInfo_Mini;
++    PluginInfo_Mini* const info = new PluginInfo_Mini();
+     info->uri = uri;
+     info->category = category;
+ 
+@@ -3201,7 +3201,7 @@
+     if (*miniInfo != nullptr || !info2.valid)
+         return;
+ 
+-    PluginInfo_Mini* const info = new PluginInfo_Mini;
++    PluginInfo_Mini* const info = new PluginInfo_Mini();
+     *miniInfo = info;
+ 
+     info->uri              = info2.uri;
+@@ -3301,7 +3301,7 @@
+ 
+     // --------------------------------------------------------------------------------------------------------
+ 
+-    PedalboardInfo_Mini* const info = new PedalboardInfo_Mini;
++    PedalboardInfo_Mini* const info = new PedalboardInfo_Mini();
+     info->bundle = bundle;
+     info->title = title;
+ 

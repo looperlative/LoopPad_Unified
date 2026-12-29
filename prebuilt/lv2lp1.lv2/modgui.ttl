@@ -1,0 +1,48 @@
+@prefix modgui: <http://moddevices.com/ns/modgui#> .
+@prefix lv2:    <http://lv2plug.in/ns/lv2core#> .
+
+# The subject has to be the plugin URI, and this file is reached through
+# rdfs:seeAlso in manifest.ttl.  A parse error here makes the plugin vanish from
+# lv2ls entirely rather than merely losing its GUI, which is what deploy_lv2.sh's
+# "exactly once" check would report as a count of zero.
+
+<http://looperlative.com/plugins/lp1>
+    modgui:gui [
+        modgui:resourcesDirectory <modgui> ;
+        modgui:iconTemplate <modgui/icon-lv2lp1.html> ;
+        modgui:stylesheet <modgui/stylesheet-lv2lp1.css> ;
+        modgui:javascript <modgui/javascript.js> ;
+
+        # Both of these are required in practice, not optional.  mod-ui reads
+        # them into PluginInfo_Mini, and the "absent" path in
+        # utils_lilv.cpp:_get_plugin_info_mini() tests a field it never wrote
+        # -- the struct is allocated with `new PluginInfo_Mini` and so starts
+        # indeterminate.  Omit either property and the garbage pointer reaches
+        # ctypes, which calls strlen() on it and takes the whole web UI down
+        # with SIGSEGV the moment a browser fetches /effect/list.  Every plugin
+        # shipped in the image declares both, which is why nothing else in the
+        # image trips over it.  Fixed properly by LoopPad_Jack2's mod-ui patch
+        # 0006-utils-value-initialise-the-mini-info-structs.patch; these stay
+        # because a bundle that omits them is broken on any stock mod-ui.
+        modgui:screenshot <modgui/screenshot-lv2lp1.png> ;
+        modgui:thumbnail <modgui/thumbnail-lv2lp1.png> ;
+
+        modgui:brand "Looperlative" ;
+        modgui:label "LP1" ;
+
+        # Monitored outputs are how a control output port reaches the browser:
+        # mod-ui reads this list (utils_lilv.cpp:2565-2585, which takes the
+        # lv2:symbol off each node), issues monitor_output to mod-host
+        # (mod/host.py:2580) and forwards changes as port events.  There is no
+        # declarative widget for them -- setOutputPortValue (modgui.js:522) only
+        # calls triggerJS, so javascript.js is what turns these into LEDs.
+        modgui:monitoredOutputs
+            [ lv2:symbol "track1_state" ] ,
+            [ lv2:symbol "track2_state" ] ,
+            [ lv2:symbol "track3_state" ] ,
+            [ lv2:symbol "track4_state" ] ,
+            [ lv2:symbol "track5_state" ] ,
+            [ lv2:symbol "track6_state" ] ,
+            [ lv2:symbol "track7_state" ] ,
+            [ lv2:symbol "track8_state" ] ;
+    ] .

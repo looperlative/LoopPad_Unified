@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * lp_midi -- USB MIDI transport for the Novation Launchpad, over ALSA rawmidi.
  *
  * Deliberately libasound-free. The Launchpad is a class-compliant USB MIDI
@@ -39,6 +44,17 @@
 
 #define LP_MIDI_PORTS	2
 
+/*
+ * How the Launchpad is recognised, case-insensitively, in /proc/asound/cards.
+ *
+ * Also what padd hands to jackd in /run/looppad-midi-ignore to keep this device
+ * out of the JACK MIDI graph while it is being used as a control surface -- the
+ * ALSA sequencer client name matched there is the same product string. One
+ * spelling, so the two cannot drift apart and leave the device claimed by both
+ * or by neither.
+ */
+#define LP_DEVICE_MATCH	"launchpad"
+
 struct lp_midi_port {
     int fd;			/* -1 when this port is not open */
 
@@ -57,6 +73,26 @@ struct lp_midi {
 
 /* note: 11..88 in the MK3's programmer-mode numbering. pressed: 1 down, 0 up. */
 typedef void (*lp_midi_note_cb)(int note, int pressed, void *user);
+
+/*
+ * ALSA card number whose id or description contains `match`, case
+ * insensitively, or -1 if there is none.
+ *
+ * Exposed because padd opens a second, unrelated rawmidi device the same way:
+ * the snd-virmidi loopback it sends unaddressed button presses out on. See
+ * proxy_send_note() in padd.c.
+ */
+int lp_midi_find_card(const char *match);
+
+/*
+ * Open one subdevice of a card's rawmidi device 0, O_RDWR and non-blocking.
+ * Returns the fd, or -1.
+ *
+ * A bare open() takes the first free subdevice, which is right for the first
+ * port and wrong for the second, so this sets the kernel's per-open preference
+ * first -- see the comment on the implementation.
+ */
+int lp_midi_open_port(int card, int sub);
 
 void lp_midi_init(struct lp_midi *m);
 

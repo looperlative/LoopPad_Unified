@@ -1,0 +1,95 @@
+Settings: make Reboot work, show the real release and build date
+
+Reboot ran "hmi-reset" first, which is MOD's and not in this image. Starting a
+program that does not exist raises an exception, so the reboot never happened.
+
+System Information read MOD's /etc/mod-release, which is not here either: the
+build date was "Unknown" and the OS version was the time the page was opened.
+MOD's file is deliberately not provided: having it would also switch the pages to
+long-term browser caching keyed on the version.
+
+--- a/html/settings.html
++++ b/html/settings.html
+@@ -162,6 +162,7 @@
+             INFO = info
+             $("#info-system-unit").text(INFO.hwname)
+             $("#info-system-date").text(INFO.sysdate)
++            $("#info-system-version").text(INFO.release)
+             $("#info-kernel-machine").text(INFO.uname.machine)
+             $("#info-kernel-release").text(INFO.uname.release)
+             $("#info-kernel-version").text(INFO.uname.version)
+@@ -1269,7 +1270,7 @@
+                 <form class="form">
+                     <b>Unit:</b> <span id="info-system-unit">---</span><br/>
+                     <b>Build Date:</b> <span id="info-system-date">---</span><br/>
+-                    <b>OS Version:</b> {{version}}<br/>
++                    <b>OS Version:</b> <span id="info-system-version">---</span><br/>
+                 </form>
+ 
+                 <hr style="border:1px solid #333;"/>
+--- a/mod/webserver.py
++++ b/mod/webserver.py
+@@ -374,16 +374,41 @@
+     def process_file(self, basename, callback=lambda:None):
+         """to be overriden"""
+ 
++def get_looppad_release():
++    """Name and build date of the running LoopPad release.
++
++    The name is in the record next to each slot's kernel, written by
++    make-release.sh or looppad-upgrade. An image that is not from a release has
++    none, and then the build date stands in for the name. The build writes os-release anew
++    every time, so its date is the date of the image.
++    """
++    try:
++        built = time.strftime("%Y-%m-%d", time.gmtime(os.path.getmtime("/etc/os-release")))
++    except OSError:
++        built = "Unknown"
++
++    try:
++        with open("/proc/cmdline", 'r') as fh:
++            root = [a[5:] for a in fh.read().split() if a.startswith("root=")][-1:]
++        for slot in ("A", "B"):
++            part = subprocess.check_output(["looppad-parts", "slot", slot], timeout=5)
++            if [part.decode("utf-8").strip()] != root:
++                continue
++            with open("/boot/slots/%s/release.txt" % slot, 'r') as fh:
++                for line in fh:
++                    if line.startswith("VERSION "):
++                        return line.split(" ", 1)[1].strip(), built
++    except (OSError, subprocess.SubprocessError) as e:
++        print("mod-ui: no release record:", e)
++
++    return "Build of " + built, built
++
+ class SystemInfo(JsonRequestHandler):
+     def get(self):
+         hwdesc = get_hardware_descriptor()
+         uname  = os.uname()
+ 
+-        if os.path.exists("/etc/mod-release/system"):
+-            with open("/etc/mod-release/system") as fh:
+-                sysdate = fh.readline().replace("generated=","").split(" at ",1)[0].strip()
+-        else:
+-            sysdate = "Unknown"
++        release, sysdate = get_looppad_release()
+ 
+         info = {
+             "hwname": hwdesc.get('name', "Unknown"),
+@@ -393,6 +418,7 @@
+             "bin_compat": hwdesc.get('bin-compat', "Unknown"),
+             "model": MODEL_TYPE or hwdesc.get('model', "Unknown"),
+             "sysdate": sysdate,
++            "release": release,
+             "python": {
+                 "version" : sys.version
+             },
+@@ -489,7 +515,7 @@
+                 cmd, cdata = cmd
+ 
+             if cmd == "reboot":
+-                yield gen.Task(run_command, ["hmi-reset"], None)
++                # upstream resets MOD's controller board first; there is none here
+                 IOLoop.instance().add_callback(self.reboot)
+ 
+             elif cmd == "restore":

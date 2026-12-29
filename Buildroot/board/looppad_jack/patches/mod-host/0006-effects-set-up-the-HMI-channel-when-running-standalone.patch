@@ -1,0 +1,77 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Tue, 11 Aug 2026 21:40:00 -0700
+Subject: [PATCH] effects: set up the HMI channel when running standalone too
+
+effects_init() opened /sys_msgs only when `client` was non-NULL, that is only
+when mod-host runs as a JACK internal client loaded into jackd. That is how it
+runs on MOD's own hardware, so upstream never needed the other case. We run the
+standalone binary -- S65modhost starts /usr/bin/mod-host -n -p 5555 -f 5556 --
+where mod-host.c passes NULL (see the "skip help and quit for internal client"
+test just above the effects_init call).
+
+The two have nothing to do with each other. /sys_msgs is a channel between this
+process and whatever owns the control surface; no JACK client is involved.
+
+Left alone, the failure is silent and points at the wrong component. A plugin
+can be addressed to an actuator, hmi_map answers resp 0, the plugin's
+addressed() callback fires with the right index and caps, and the plugin can
+call every LV2_HMI_WidgetControl function without error -- but g_hmi_wc.handle
+is still NULL, so all seven callbacks return at their first line and nothing is
+ever written to the ring. Nothing is logged, because the "sys_host HMI setup
+failed" message is inside the branch that never runs. It looks exactly like a
+bug in the plugin.
+
+Found by chasing precisely that: the plugin was verified to be calling
+set_led_rgb with the right colour, the daemon at the other end was verified to
+render an identical message injected by hand, and the ring was empty between
+them. mod-host had /sys_msgs unmapped in /proc/PID/maps.
+
+Upstream-Status: Inappropriate [device-specific]
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -4376,20 +4376,31 @@
+     g_hmi_wc.popup_message           = HMIWidgetsPopupMessage;
+     g_hmi_wc.set_led_rgb             = HMIWidgetsSetLedRGB;
+ 
+-    if (client != NULL)
++    /* HMI integration setup.
++     *
++     * Upstream does this only when `client` is non-NULL, i.e. only when
++     * mod-host is running as a JACK internal client, which is how it runs on
++     * MOD's own hardware. We run the standalone binary (see S65modhost), where
++     * client is NULL -- and the two have nothing to do with each other: the
++     * /sys_msgs channel is between this process and whatever owns the control
++     * surface, no JACK client involved.
++     *
++     * Left as it was, a plugin can be addressed to an actuator and can call
++     * every LV2_HMI_WidgetControl function without error, but g_hmi_wc.handle
++     * stays NULL so all seven callbacks return at their first line and nothing
++     * is ever written to the ring. Silent, and it looks exactly like a bug in
++     * the plugin.
++     */
++    if (sys_serial_open(&g_hmi_shmfd, &g_hmi_data))
+     {
+-        // HMI integration setup
+-        if (sys_serial_open(&g_hmi_shmfd, &g_hmi_data))
+-        {
+-            g_hmi_wc.handle = g_hmi_data;
+-            sys_serial_write(&g_hmi_data->server, sys_serial_event_type_special_req, 0, 0, "restart");
+-            pthread_create(&g_hmi_client_thread, NULL, HMIClientThread, &g_hmi_data->client);
+-        }
+-        else
+-        {
+-            g_hmi_wc.handle = NULL;
+-            fprintf(stderr, "sys_host HMI setup failed\n");
+-        }
++        g_hmi_wc.handle = g_hmi_data;
++        sys_serial_write(&g_hmi_data->server, sys_serial_event_type_special_req, 0, 0, "restart");
++        pthread_create(&g_hmi_client_thread, NULL, HMIClientThread, &g_hmi_data->client);
++    }
++    else
++    {
++        g_hmi_wc.handle = NULL;
++        fprintf(stderr, "sys_host HMI setup failed\n");
+     }
+ 
+     for (int i = 0; i < MAX_HMI_ADDRESSINGS; i++)

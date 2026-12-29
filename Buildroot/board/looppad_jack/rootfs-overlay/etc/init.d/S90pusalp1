@@ -1,0 +1,111 @@
+#!/bin/sh
+# pusalp1 - the LP1 looper, in pusa mode only. See /usr/bin/looppad-mode.
+#
+# Runs in /data/LP1: pusalp1 works out that it is on a Buildroot system from
+# that working directory (anything else and it exits with "Unknown PUSA
+# configuration"), and keeps everything - loops, config, the .lp1.dat licence -
+# there with relative paths. On a card migrated from LoopPad_OS that directory
+# is the very one the old OS used, untouched.
+#
+# Which binary:
+#   /data/bin/pusalp1   if it is an aarch64 ELF. This is where pusalp1's own
+#                       app-only updates land (rpi64_lp1_*.bin from a USB stick
+#                       or the network), so a newer app can be installed
+#                       without an OS upgrade.
+#   /usr/bin/pusalp1    otherwise - the copy that ships with this OS.
+#
+# A migrated card has a 32-bit LoopPad_OS pusalp1 at /data/bin/pusalp1, kept so
+# that a rollback to the old OS still finds its app. It cannot run on this
+# 64-bit userspace, so the ELF check skips it rather than failing to start.
+#
+# Runs as root: pusa mmap()s the peripheral window through /dev/mem and runs
+# its audio thread SCHED_FIFO 99. Started on the house CPUs like every other
+# service; pusa places its own real-time thread.
+
+PIDFILE="/run/pusalp1.pid"
+LOGFILE="/var/log/pusalp1.log"
+WORKDIR="/data/LP1"
+. /etc/looppad-cpus    # ON_HOUSE_CPUS
+
+# True if $1 is a 64-bit little-endian ELF for aarch64 (EI_CLASS=2, e_machine=183).
+is_aarch64_elf() {
+    [ -f "$1" ] && [ -x "$1" ] || return 1
+    hdr=$(od -An -tx1 -N20 "$1" 2>/dev/null | tr -d ' \n')
+    # 7f454c46 = \177ELF; byte 4 = 02 (64-bit); bytes 18-19 = b7 00 (EM_AARCH64)
+    case "${hdr}" in
+        7f454c4602*) ;;
+        *) return 1 ;;
+    esac
+    [ "$(echo "${hdr}" | cut -c37-40)" = "b700" ]
+}
+
+pick_binary() {
+    if is_aarch64_elf /data/bin/pusalp1; then
+        echo /data/bin/pusalp1
+    else
+        echo /usr/bin/pusalp1
+    fi
+}
+
+case "$1" in
+    start)
+        if [ "$(looppad-mode 2>/dev/null)" != pusa ]; then
+            exit 0
+        fi
+        if [ ! -d "${WORKDIR}" ]; then
+            echo "pusalp1: ${WORKDIR} missing, not starting"
+            exit 0
+        fi
+        # One already running - possibly relaunched by its restart monitor,
+        # which the pidfile does not know about. Never start a second.
+        if pidof pusalp1 >/dev/null 2>&1; then
+            echo "pusalp1 already running ($(pidof pusalp1))"
+            exit 0
+        fi
+        BINARY=$(pick_binary)
+        echo "Starting pusalp1 (${BINARY})..."
+        cd "${WORKDIR}" || exit 0
+        # BusyBox start-stop-daemon has no --chdir; the cd above is inherited.
+        # Redirect inside the child: -b detaches the daemon from inherited stdio.
+        ${ON_HOUSE_CPUS} start-stop-daemon -S -b -m -p "${PIDFILE}" \
+            -x /bin/sh -- -c "exec '${BINARY}' >> '${LOGFILE}' 2>&1"
+        ;;
+
+    stop)
+        echo "Stopping pusalp1..."
+        # pusalp1 forks a restart monitor (monitor.c, named lp1monitor) that
+        # relaunches it whenever it exits. Stop the monitor first, or killing
+        # pusalp1 just gets a fresh copy - and "restart" would then start a
+        # second one next to it, both driving the same I2S and pads. The
+        # monitor exits cleanly on SIGTERM. After that every pusalp1 goes,
+        # including one the monitor started, which the pidfile does not name.
+        killall -TERM lp1monitor 2>/dev/null
+        start-stop-daemon -K -p "${PIDFILE}" -s TERM 2>/dev/null
+        killall -TERM pusalp1 2>/dev/null
+        n=0
+        while pidof pusalp1 >/dev/null 2>&1 && [ $n -lt 50 ]; do
+            sleep 0.1; n=$((n + 1))
+        done
+        killall -KILL pusalp1 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+
+    restart)
+        "$0" stop
+        sleep 1
+        "$0" start
+        ;;
+
+    status)
+        if [ -f "${PIDFILE}" ] && kill -0 "$(cat "${PIDFILE}")" 2>/dev/null; then
+            echo "pusalp1 is running (PID: $(cat "${PIDFILE}"))"
+        else
+            echo "pusalp1 is not running"
+        fi
+        ;;
+
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac

@@ -1,0 +1,24 @@
+Looperlative LP1 looper: pusalp1 (64-bit, and the 32-bit copy inside lpupgrade)
+and lv2lp1
+
+Copyright Robert Amstadt / Looperlative Audio Products. All rights reserved.
+
+These programs and their data files are proprietary. Their source code is not
+provided. You may:
+
+  - use them on Looperlative LoopPad and LP1 devices and on compatible
+    Raspberry Pi systems;
+  - copy and distribute them, free of charge and unmodified, as part of this
+    repository or of a system image built from it, together with this notice.
+
+You may not modify, reverse engineer or sell them, or extract the drum sounds
+or distribute those in any other format, except where the law allows it
+regardless of this notice.
+
+They are provided "as is", without warranty of any kind. Looperlative is not
+liable for any damage that results from their use.
+
+They contain libtomcrypt and libtommath (public domain / Unlicense) and json-c
+(MIT license, Copyright 2004, 2005 Metaparadigm Pte Ltd, Copyright 2009
+Hewlett-Packard Development Company, L.P., Copyright 2009-2012 Eric
+Haszlakiewicz).

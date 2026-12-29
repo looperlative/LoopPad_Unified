@@ -1,0 +1,121 @@
+From: LoopPad_Jack
+Subject: [PATCH] utils: warn when a portProperty is in the wrong namespace
+
+get_plugin_info() reduces every lv2:portProperty to the text after the last
+'#':
+
+    if (const char* prop = strrchr(lilv_node_as_string(...), '#'))
+        props[pindex++] = strdup(prop + 1);
+
+So <http://lv2plug.in/ns/lv2core#trigger> and
+<http://lv2plug.in/ns/ext/port-props#trigger> both become "trigger" and mod-ui
+cannot tell them apart. Only the second one exists - there is no `trigger` in
+lv2core - but mod-ui accepts either and addresses the port as a trigger.
+
+mod-host is not so relaxed. It builds one node per property from the full uri
+and tests with lilv_port_has_property():
+
+    g_lilv_nodes.trigger = lilv_new_uri(g_lv2_data, LV2_PORT_PROPS__trigger);
+    ...
+    if (lilv_port_has_property(plugin, lilv_port, g_lilv_nodes.trigger))
+    {
+        port->hints |= HINT_TRIGGER;
+        effect->hints |= HINT_TRIGGERS;
+    }
+
+lv2core#trigger does not match, so HINT_TRIGGER is never set and the reset in
+ProcessPlugin() that returns a trigger port to its default after run() never
+happens for it.
+
+WHAT THAT LOOKS LIKE FROM THE OUTSIDE. mod-ui hands padd FLAG_CONTROL_TRIGGER,
+padd takes its trigger branch and sends the maximum on every press, and the
+first press moves the port from 0 to 1. Nothing ever moves it back. Every press
+after that writes 1 over 1 - the write is not dropped anywhere, mod-ui and
+effects_set_parameter() both pass it straight through - but an edge-detecting
+plugin has no edge to see, so it does nothing. The button works exactly once and
+is then dead until the pedalboard is reloaded, and padd's LED does not even
+flicker, because it deliberately caches the minimum for a trigger. Nothing is
+logged on either side.
+
+Diagnosing that from the symptom took reading padd's button dispatch, mod-ui's
+addressing path and mod-host's port hints to find a typo in a plugin's ttl. A
+line at scan time is cheaper. Only the five properties mod-host actually reads
+are checked - an unknown property in an unknown namespace is the plugin's own
+business - and each offending uri is reported once, since plugins get rescanned.
+
+--- a/utils/utils_lilv.cpp
++++ b/utils/utils_lilv.cpp
+@@ -1974,6 +1974,55 @@
+ 
+ }
+ 
++// We keep only the part of a lv2:portProperty uri after the last '#', so
++// lv2core#trigger and port-props#trigger both arrive as "trigger" and mod-ui
++// treats them alike. mod-host does not: it builds a node per property from the
++// full uri and tests with lilv_port_has_property(), so a property written in
++// the wrong namespace is honoured here and ignored there.
++//
++// The two halves of the host then disagree about what a control IS, and nothing
++// says so. A port mod-ui addresses as a trigger but mod-host does not recognise
++// as one never gets reset after the plugin runs, so it fires on the first press
++// and sits at its maximum for ever after - a button that works once and then
++// looks broken, with no error on either side.
++//
++// Only the properties mod-host actually reads are worth checking; an unknown
++// property in an unknown namespace is a plugin's own business.
++static void _check_portproperty_namespace(const char* const propuri, const char* const prop)
++{
++    static const struct { const char* name; const char* ns; } expected[] = {
++        { "toggled",     LILV_NS_LV2           },
++        { "integer",     LILV_NS_LV2           },
++        { "enumeration", LILV_NS_LV2           },
++        { "trigger",     LV2_PORT_PROPS_PREFIX },
++        { "logarithmic", LV2_PORT_PROPS_PREFIX },
++    };
++
++    for (size_t i = 0; i < sizeof(expected)/sizeof(expected[0]); ++i)
++    {
++        if (strcmp(prop, expected[i].name) != 0)
++            continue;
++
++        const std::string correct(std::string(expected[i].ns) + prop);
++
++        if (correct == propuri)
++            return;
++
++        // Plugins are rescanned, so say it once per offending uri.
++        static std::unordered_map<std::string, bool> warned;
++
++        if (warned[propuri])
++            return;
++
++        warned[propuri] = true;
++
++        printf("WARNING: port property <%s> is not the '%s' mod-host looks for, which is <%s>. "
++               "mod-ui will honour it and mod-host will ignore it.\n",
++               propuri, prop, correct.c_str());
++        return;
++    }
++}
++
+ const PluginInfo& _get_plugin_info(LilvWorld* const w,
+                                    const LilvPlugin* const p,
+                                    const NamespaceDefinitions& ns)
+@@ -2935,11 +2984,16 @@
+                     if (pindex >= propcount)
+                         continue;
+ 
+-                    if (const char* prop = strrchr(lilv_node_as_string(lilv_nodes_get(nodes, itprop)), '#'))
++                    const char* const propuri = lilv_node_as_string(lilv_nodes_get(nodes, itprop));
++
++                    if (const char* prop = strrchr(propuri, '#'))
+                     {
+                         prop += 1;
+                         if (prop[0] != '\0')
++                        {
++                            _check_portproperty_namespace(propuri, prop);
+                             props[pindex++] = strdup(prop);
++                        }
+                     }
+                 }
+ 

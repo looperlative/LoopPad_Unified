@@ -1,0 +1,17 @@
+config BR2_PACKAGE_PUSALP1
+	bool "pusalp1"
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_ALSA_LIB_RAWMIDI
+	select BR2_PACKAGE_ALSA_LIB_SEQ
+	select BR2_PACKAGE_I2C_TOOLS
+	help
+	  The LP1 looper, driving the CS4270 over I2S directly from user
+	  space (pusa) instead of through ALSA/JACK. Runs in the unified
+	  image's "pusa" mode; see /usr/bin/looppad-mode.
+
+	  Proprietary. Not built here: installs the ready-built aarch64
+	  program from prebuilt/pusalp1.
+
+comment "pusalp1 needs a toolchain w/ threads"
+	depends on !BR2_TOOLCHAIN_HAS_THREADS

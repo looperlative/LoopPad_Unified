@@ -53,24 +53,36 @@
 
 PIDFILE="/run/padd.pid"
 LOGFILE="/var/log/padd.log"
+. /etc/looppad-cpus    # AUDIO_CPUS, ON_HOUSE_CPUS
 
 # Must match MOD_HMI_SERIAL_PORT in S66modui.
 HMI_PORT="/dev/ttyHMI0"
 
 case "$1" in
     start)
-        # No taskset here: padd pins itself off the isolated CPUs by reading
-        # /sys/devices/system/cpu/isolated at startup. Its LED thread runs
-        # SCHED_FIFO at max priority and wakes every millisecond, which would
-        # outrank jackd's -P70 if they shared the audio core. Nothing to
-        # configure - the kernel's own isolcpus list is the source of truth.
+        # pusa mode: pusalp1 owns the audio hardware and the pad, and none
+        # of the JACK/MOD stack runs. See /usr/bin/looppad-mode.
+        if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+            echo "padd: pusa mode, not starting"
+            exit 0
+        fi
+        # No taskset here, and none wanted. padd still calls
+        # avoid_isolated_cpus() at startup, but this image no longer isolates a
+        # CPU (cmdline.txt dropped isolcpus/nohz_full/rcu_nocbs - see
+        # board/looppad_jack/kernel.fragment.in for why), so that reads an empty
+        # /sys/devices/system/cpu/isolated and correctly does nothing.
+        #
+        # What keeps padd out of jackd's way now is priority, not placement: its
+        # LED thread wakes every millisecond and used to run SCHED_FIFO at 99,
+        # which outranked jackd's -P70 on any core they shared. It runs at 40
+        # instead - see PAD_LED_THREAD_PRIO in package/looppad-pad/src/pad_led.c.
         echo "Starting padd..."
         # Redirect inside the child - see the note in S60jackd. Without the
         # wrapping shell, start-stop-daemon -b throws the output away, and
         # padd's startup diagnostics (I2C open, GPIO mmap, the pty it picked)
         # are the only way to tell a wiring fault from a permissions one.
         start-stop-daemon -S -b -m -p "${PIDFILE}" \
-            -x /bin/sh -- -c "exec /usr/bin/padd --port ${HMI_PORT} \
+            -x /bin/sh -- -c "exec ${ON_HOUSE_CPUS} /usr/bin/padd --port ${HMI_PORT} \
                 >> ${LOGFILE} 2>&1"
 
         # mod-ui starts a few scripts later and needs the port to exist by

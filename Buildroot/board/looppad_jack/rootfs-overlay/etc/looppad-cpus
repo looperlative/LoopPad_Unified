@@ -1,0 +1,88 @@
+# CPU layout, sourced by the init scripts. One place to change it.
+#
+# JACK's real-time threads - jackd's driver and every client's process thread,
+# so every pedal - get cores 1-3 to themselves. Every other thread, and every
+# interrupt (irqaffinity=0 in cmdline.txt) but one, shares core 0. The one is
+# the sound card's DMA, on core 1: see AUDIO_IRQ_CPU.
+#
+#   AUDIO_CPUS  exported as JACK_RT_CPUS by S60jackd and S65modhost. jack2
+#               places each thread there as it becomes real-time (patch
+#               0002-posix-place-real-time-threads-on-JACK_RT_CPUS), including
+#               the threads of pedals added later.
+#   HOUSE_CPUS  everything else. S00mount pins init and the rcS runner here
+#               before any service starts, so a service not listed lands here
+#               without naming it. jackd, mod-host, padd and mod-ui start here
+#               by name anyway, so the non-RT threads of jackd and mod-host
+#               (control, notification, socket I/O) stay off the audio cores.
+#               usb_aux's writer threads inherit it from mod-host.
+#   AUDIO_IRQ_CPU  the sound card's DMA interrupt, which wakes jackd each
+#               period. Placed by S60jackd.
+#   HOUSE_MASK  HOUSE_CPUS as a mask, for the kernel's unbound workers - the
+#               WiFi driver's among them. S60jackd confines them to it.
+#
+# Why the audio interrupt is not on core 0 with the others: it finishes in a
+# tasklet, and on PREEMPT_RT a tasklet needs its core's softirq lock. All
+# network code holds that lock while it works, so with web traffic on core 0
+# the interrupt waited for it, whatever its priority, and jackd woke too late.
+# And the WiFi driver's workers ran on any core, so they took the same lock on
+# cores 1-3. Dropouts from opening the web page, 17 pedals, about 55% DSP, WiFi:
+#
+#                                           Pisound          LP1
+#   interrupt on 0, workers anywhere     125 in 17 opens   8 in 8
+#   interrupt on 0, workers on 0         201 in 9          -
+#   interrupt on 1, workers on 0           0 in 17         0 in 8
+#
+# Moving the interrupt alone does not help over WiFi, and confining the workers
+# alone makes it worse, so the two go together. Cores 2 and 3 measured the same
+# as 1.
+#
+# Why per thread and not per process: with jackd and mod-host pinned whole to
+# cores 1-3, their ~40 non-RT threads stayed on the audio cores. Measured on a
+# Pi 4 at 1.5 GHz with a 23-pedal board (cycleprobe, 30 s runs), the slowest
+# cycle of the 1333 us period was:
+#
+#   no layout                        1171-1216 us
+#   processes pinned to cores 1-3    1116-1166 us
+#   RT on 1-3, everything else on 0  1037-1048 us
+#
+# What this cannot fix is the shared L2 and memory bus: a memory-heavy job on
+# core 0 still slows the audio cores.
+#
+# Needs BusyBox taskset (board/looppad_jack/busybox.fragment). Without it
+# ON_HOUSE_CPUS is empty, so a missing applet costs the layout and never the
+# service: "exec taskset ..." failing would leave jackd silently unstarted.
+
+#
+# PUSA MODE IS DIFFERENT, because its audio is. JACK uses kernel audio: the
+# I2S driver interrupts, and the graph's threads wake and run on whichever
+# audio core is free, so the three cores above are shared and none needs to
+# be kept empty. pusalp1 has no kernel audio. Its audio thread busy-polls the
+# I2S FIFO from user space, one frame at a time (20.8 us at 48 kHz), so it
+# needs a core of its own that nothing else is scheduled on or ticks on. That
+# is core 3: S06boardvariant boots pusa mode with
+# "isolcpus=3 nohz_full=3 rcu_nocbs=3", and pusalp1 pins its audio thread to
+# core 3 at SCHED_FIFO 99 itself. Everything else - pusalp1's other threads
+# (pad/LED, MIDI, network, file I/O) and every service - then has cores 0-2,
+# as on LoopPad_OS, rather than being squeezed onto core 0 with nothing on 1-2.
+#
+# Which layout applies is read from the running kernel, not the configured
+# mode: an isolated core means this boot is pusa's. On the one boot where the
+# two disagree S06boardvariant reboots anyway. Interrupts stay on core 0 in
+# both modes (irqaffinity=0; the Pi 4's GIC sends each interrupt to a single
+# core regardless, the first one its mask allows).
+
+AUDIO_CPUS=1-3
+HOUSE_CPUS=0
+AUDIO_IRQ_CPU=1
+HOUSE_MASK=1
+
+if [ -n "$(tr -d ' \n' < /sys/devices/system/cpu/isolated 2>/dev/null)" ]; then
+    HOUSE_CPUS=0-2
+    HOUSE_MASK=7
+fi
+
+if command -v taskset >/dev/null 2>&1; then
+    ON_HOUSE_CPUS="taskset -c ${HOUSE_CPUS}"
+else
+    ON_HOUSE_CPUS=
+fi

@@ -30,7 +30,7 @@ MOD_UI_SETUP_TYPE = setuptools
 
 MOD_UI_DEPENDENCIES = \
 	host-pkgconf \
-	jack1 \
+	jack2 \
 	lilv \
 	alsa-lib \
 	python-tornado4 \
@@ -45,6 +45,15 @@ MOD_UI_DEPENDENCIES = \
 # compiler - and because os.system()'s return value is never checked, a failure
 # there does not fail the build either. Hence the post-build sanity check below.
 MOD_UI_ENV = $(TARGET_CONFIGURE_OPTS)
+
+# LoopPad's own images, which patch 0015 refers to. Copied into the source tree
+# so that setup.py installs them with the rest of html/img.
+define MOD_UI_ADD_ART
+	cp $(MOD_UI_PKGDIR)/art/looppad-header.png \
+		$(MOD_UI_PKGDIR)/art/looppad-watermark.png $(@D)/html/img/
+	cp $(MOD_UI_PKGDIR)/art/looppad-icon-*.png $(@D)/html/img/favicon/
+endef
+MOD_UI_POST_PATCH_HOOKS += MOD_UI_ADD_ART
 
 # Fail loudly if libmod_utils.so is missing or was built for the wrong
 # architecture. Without this, a bad utils build only surfaces at runtime on the

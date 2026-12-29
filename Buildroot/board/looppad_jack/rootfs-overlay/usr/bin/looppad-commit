@@ -1,0 +1,244 @@
+#!/bin/sh
+# looppad-commit - decide a probation boot: the first boot after a USB stick
+# upgrade, from LoopPad_OS (tools/legacy-upgrade) or from another unified
+# release (looppad-upgrade, run with --ab).
+#
+#   looppad-commit            probation after the upgrade from LoopPad_OS
+#   looppad-commit --ab       probation after an upgrade between unified releases
+#   looppad-commit --finish | --ab-finish
+#                             the /data half of a commit a power cut interrupted
+#
+# Started in the background by S04migrate, only on that boot, which the
+# firmware made from tryboot.txt for this one time: until config.txt changes,
+# ANY reset - the power switch, a panic (panic=10), the watchdog, a reboot -
+# brings the previous system back (LoopPad_OS, or the previous slot), with its
+# app and its /data. So this boot only becomes
+# permanent once it has shown it does what the owner needs: pusalp1 up, pads
+# working, for HEALTHY_SECONDS without a restart. Then config.txt becomes the
+# content of tryboot.txt - ONE file replaced, nothing else in the boot root
+# touched, so a power cut at any instant boots one OS or the other.
+#
+# If that does not happen within GIVE_UP_SECONDS, it reboots: back to
+# LoopPad_OS. If the system hangs instead, the hardware watchdog it arms does
+# the same. Nothing here needs the network, a PC or the owner.
+#
+# What "works" means: in pusa mode, pusalp1 up with its pads, not restarted; in
+# jack mode, jackd, mod-host and padd up and not restarted.
+#
+# Log: /data/log/migrate.log (from LoopPad_OS), /data/log/upgrade.log (--ab)
+
+AB=0
+case "$1" in
+    --ab|--ab-finish) AB=1 ;;
+esac
+
+HEALTHY_SECONDS=${LOOPPAD_COMMIT_HEALTHY:-30}      # overridable for testing only
+GIVE_UP_SECONDS=${LOOPPAD_COMMIT_GIVE_UP:-300}
+WATCHDOG_TIMEOUT=15         # the BCM2835 watchdog cannot count much further
+LOG=/data/log/migrate.log
+[ "${AB}" = 1 ] && LOG=/data/log/upgrade.log
+STATE=/data/.looppad-upgrade-state
+PREVIOUS="LoopPad_OS"
+[ "${AB}" = 1 ] && PREVIOUS="the previous release"
+# pusalp1 dup2()s its own log onto stdout (pusalp1.c, monitor.c): the line
+# below lands in /data/LP1/lp1.log, not in S90's /var/log/pusalp1.log. That file
+# is appended to across boots and so already holds the line from LoopPad_OS's
+# runs: only what is written after APPLOG_START counts.
+APPLOG=${LOOPPAD_COMMIT_APPLOG:-/data/LP1/lp1.log}
+MARKER=/data/.legacy-looppad-os
+
+log() {
+    echo "$(cut -d' ' -f1 /proc/uptime)s commit: $*" >> "${LOG}"
+    logger -t looppad-commit "$*" 2>/dev/null || true
+}
+
+uptime_s() { cut -d. -f1 /proc/uptime; }
+
+file_size() { wc -c < "$1" 2>/dev/null || echo 0; }
+
+# "LED control started." written to APPLOG since this script started. pusalp1
+# rotates the file (to lp1.log.1) at 512 KB: if it is now smaller than it was,
+# it is a new file and all of it counts.
+pads_up() {
+    now_size=$(file_size "${APPLOG}")
+    if [ "${now_size}" -lt "${APPLOG_START}" ]; then
+        grep -q "LED control started" "${APPLOG}" 2>/dev/null
+    else
+        tail -c +$((APPLOG_START + 1)) "${APPLOG}" 2>/dev/null | grep -q "LED control started"
+    fi
+}
+
+# The pusalp1 that runs the looper: pidof also lists its restart monitor, which
+# is a fork renamed lp1monitor.
+app_pid() {
+    for p in $(pidof pusalp1 2>/dev/null); do
+        [ "$(cat "/proc/${p}/comm" 2>/dev/null)" = pusalp1 ] && { echo "${p}"; return; }
+    done
+}
+
+give_up() {
+    log "NOT committing: $* - rebooting, which returns to ${PREVIOUS}"
+    # SIGKILL, not SIGTERM: the feeder dies without the magic close, so the
+    # watchdog stays armed through the reboot. A normal reboot beats it; a
+    # reboot that hangs gets reset ${WATCHDOG_TIMEOUT} s later all the same.
+    [ -n "${WD_PID}" ] && kill -KILL "${WD_PID}" 2>/dev/null
+    sync
+    reboot
+    sleep 60
+    reboot -f
+    exit 1
+}
+
+# The slot tryboot.txt boots: B after the upgrade from LoopPad_OS, the one
+# looppad-upgrade wrote into the state file after one between releases.
+tryboot_slot() {
+    sed -n 's|^os_prefix=slots/\([AB]\)/[[:space:]]*$|\1|p' /boot/tryboot.txt 2>/dev/null | tail -n1
+}
+
+commit() {
+    T=$(tryboot_slot)
+    if [ "${AB}" = 1 ]; then
+        want=$(cut -d' ' -f2 "${STATE}" 2>/dev/null)
+    else
+        want=B
+    fi
+    if [ -z "${T}" ] || [ "${T}" != "${want}" ]; then
+        give_up "/boot/tryboot.txt is missing or not ours (slot '${T}', expected '${want}')"
+    fi
+    n=0
+    until mount -o remount,rw /boot 2>/dev/null; do
+        n=$((n + 1))
+        [ "${n}" -ge 5 ] && give_up "cannot write /boot"
+        sleep 2
+    done
+    # slot.txt first: the firmware never reads it, so it is harmless either way.
+    echo "${T}" > /boot/slot.txt
+    # THE switch. Written beside config.txt, flushed, then renamed over it.
+    if cp -f /boot/tryboot.txt /boot/config.txt.new && sync && \
+       mv -f /boot/config.txt.new /boot/config.txt && sync; then
+        rm -f /boot/tryboot.txt /boot/config-unified.txt
+        sync
+        mount -o remount,ro /boot 2>/dev/null
+        if [ "${AB}" = 1 ]; then
+            log "committed: config.txt now boots slot ${T} ($(sed -n 's/^VERSION //p' "/boot/slots/${T}/release.txt" 2>/dev/null))"
+        else
+            log "committed: config.txt now boots slot B; LoopPad_OS's boot files" \
+                "are untouched in the boot root and copied in /boot/legacy"
+        fi
+    else
+        rm -f /boot/config.txt.new
+        sync
+        mount -o remount,ro /boot 2>/dev/null
+        give_up "could not write config.txt"
+    fi
+    finish
+}
+
+# /data's side of a completed upgrade. Also what S04migrate calls when the
+# commit had happened but a power cut came before this.
+finish() {
+    if [ "${AB}" = 1 ]; then
+        rm -f "${STATE}"
+        sync
+        log "upgrade complete"
+        return
+    fi
+    date > /data/.migrated-from-looppad-os 2>/dev/null
+    # The upgrader's "rebooted on probation" note: on LoopPad_OS its presence
+    # means the new OS never committed, so it must go now.
+    rm -f /data/.lpupgrade-state /data/bin/pusalp1.restore "${MARKER}"
+    sync
+    log "migration from LoopPad_OS complete"
+}
+
+case "$1" in
+    --finish|--ab-finish) finish; exit 0 ;;
+esac
+
+mkdir -p /data/log
+log "first boot of $([ "${AB}" = 1 ] && cut -d' ' -f1 "${STATE}" 2>/dev/null || echo "the new OS")" \
+    "is on probation; committing once it has shown it works"
+
+# The hardware watchdog, for a hang: if this script cannot run any more, the
+# board resets after WATCHDOG_TIMEOUT s - into the previous system. busybox watchdog
+# disarms it (magic close) on SIGTERM, which is what a clean commit sends.
+WD_PID=""
+if [ -c /dev/watchdog ]; then
+    watchdog -T "${WATCHDOG_TIMEOUT}" -t 3 -F /dev/watchdog &
+    WD_PID=$!
+    log "watchdog armed (${WATCHDOG_TIMEOUT} s)"
+else
+    log "no /dev/watchdog: a hang would wait for the power switch"
+fi
+
+MODE=$(looppad-mode 2>/dev/null)
+START=$(uptime_s)
+# S04migrate starts us before S90pusalp1 starts the app, so this is the size
+# of the log before this boot's pusalp1 wrote anything.
+APPLOG_START=$(file_size "${APPLOG}")
+FIRST_PID=""
+SINCE=""
+JACK_PIDS=""
+while :; do
+    now=$(uptime_s)
+    if [ $((now - START)) -ge "${GIVE_UP_SECONDS}" ]; then
+        give_up "pusalp1 did not run cleanly for ${HEALTHY_SECONDS} s within ${GIVE_UP_SECONDS} s"
+    fi
+
+    if [ "${MODE}" = pusa ]; then
+        pid=$(app_pid)
+        if [ -n "${pid}" ]; then
+            if [ -z "${FIRST_PID}" ]; then
+                FIRST_PID="${pid}"
+                log "pusalp1 is up (pid ${pid})"
+            elif [ "${pid}" != "${FIRST_PID}" ]; then
+                # Its monitor relaunched it: it crashed. Not good enough.
+                give_up "pusalp1 restarted (pid ${FIRST_PID} -> ${pid})"
+            fi
+            # "LED control started." - lppad.c prints it once the pad hardware
+            # is up, which is also what makes this unit count as licensed.
+            if [ -z "${SINCE}" ] && pads_up; then
+                SINCE="${now}"
+                log "pads are up"
+            fi
+            if [ -n "${SINCE}" ] && [ $((now - SINCE)) -ge "${HEALTHY_SECONDS}" ]; then
+                commit
+                break
+            fi
+        elif [ -n "${FIRST_PID}" ]; then
+            give_up "pusalp1 exited"
+        fi
+    else
+        # Jack mode: the audio server, the plugin host and (on an LP1, which
+        # has the pad; a Pisound has none) the pad daemon all up, and the same
+        # processes for HEALTHY_SECONDS - a restart is a crash.
+        pids="$(pidof jackd) $(pidof mod-host)"
+        nwant=2
+        if grep -q cs4270 /boot/looppad-board.txt 2>/dev/null; then
+            pids="${pids} $(pidof padd)"
+            nwant=3
+        fi
+        set -- ${pids}
+        if [ $# -ge "${nwant}" ]; then
+            if [ -z "${JACK_PIDS}" ]; then
+                JACK_PIDS="${pids}"
+                SINCE="${now}"
+                log "jackd, mod-host (and padd on an LP1) are up (${pids})"
+            elif [ "${pids}" != "${JACK_PIDS}" ]; then
+                give_up "jackd, mod-host or padd restarted (${JACK_PIDS} -> ${pids})"
+            elif [ $((now - SINCE)) -ge "${HEALTHY_SECONDS}" ]; then
+                commit
+                break
+            fi
+        elif [ -n "${JACK_PIDS}" ]; then
+            give_up "jackd, mod-host or padd exited (had ${JACK_PIDS}, now ${pids})"
+        fi
+    fi
+    sleep 2
+done
+
+if [ -n "${WD_PID}" ]; then
+    kill -TERM "${WD_PID}" 2>/dev/null
+    log "watchdog disarmed"
+fi
+exit 0

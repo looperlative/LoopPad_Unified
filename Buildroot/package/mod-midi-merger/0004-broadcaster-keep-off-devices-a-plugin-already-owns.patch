@@ -1,0 +1,167 @@
+From: LoopPad_Jack
+Subject: [PATCH] broadcaster: keep off devices a plugin already owns
+
+"All MIDI Out" is this client, and it fans its single input out to every
+physical MIDI input on the box. For a pedalboard sending program changes to
+whatever happens to be plugged in, that is the whole point. For a plugin driving
+one controller's LED grid it is wrong in both directions at once.
+
+WHAT IT COST HERE. lv2lp1 drives an Akai APC mini mk2 from a port called
+midi_out_apc, and the pedalboard cabled that port to All MIDI Out - because in
+aggregated mode there is nothing else to cable it to. The LED stream therefore
+went to nine hardware ports: four Morningstar MC6MK2 DIN outs at 31.25 kbaud,
+three SINCO ports, and BOTH APC cables.
+
+Both APC cables is the part that matters. A USB MIDI device commonly exposes
+several cables on one endpoint - the mk2 has "Control" and "Notes" - and the two
+substreams showed Tx counters 121 bytes apart, so the device was parsing the
+entire stream, and a repeated SysEx identity request, twice. After some hours it
+stopped draining its bulk OUT endpoint entirely: rawmidi buffer full, Tx frozen,
+and not one USB error logged. Only a replug cleared it.
+
+The DIN outs are the other half. jack2's "-X seq" bridge uses ONE ALSA sequencer
+client for every destination, with the default 500-cell output pool and no
+handling of -EAGAIN from either snd_seq_event_output() or snd_seq_drain_output().
+A ~72-note grid refresh times nine destinations is 648 cells in one period, so
+the pool was exhausted on every burst - 5588 dropped events by the time this was
+diagnosed - and the drops land on every device, not just the slow ones.
+
+THE FIX IS A PAIR. mod-host connects a plugin output port named midi_out_<tag>
+straight to the one hardware playback port whose alias carries <tag>
+(board/looppad_jack/patches/mod-host/0011-*). This is the other half: name those
+devices, and stay off them. Without it the broadcaster keeps attaching anyway
+and the duplicate delivery is exactly as it was.
+
+Two mechanisms rather than one because neither side can derive the other. This
+client cannot see plugin port symbols, and mod-host cannot know which devices a
+pedalboard author considers spoken for.
+
+File format is deliberately identical to /run/looppad-midi-ignore - one
+case-insensitive substring per line, '#' comments, missing file excludes
+nothing - so there is one convention on the box rather than two. Matched against
+the port's first alias, because the ALSA bridge puts the device name there and
+a bare "system:midi_playback_N" says nothing about what is on the other end.
+That N also changes when a device is replugged, which rules the name out even
+if it were descriptive.
+
+Only the broadcaster. The merger reads FROM hardware, and a device being driven
+by a plugin still has buttons the graph wants to hear about.
+
+--- a/src/midi-broadcaster.c	2026-09-01 08:00:34.481494480 -0700
++++ b/src/midi-broadcaster.c	2026-09-01 08:00:34.485531348 -0700
+@@ -1,7 +1,105 @@
+ #include "midi-broadcaster.h"
+ 
++#include <ctype.h>
+ #include <unistd.h>
+ 
++/* Devices that belong to one plugin, and must not be broadcast to.
++ *
++ * "All MIDI Out" is this client, and it fans its single input out to EVERY
++ * physical MIDI input on the box. That is right for a pedalboard sending program
++ * changes to whatever is plugged in, and wrong for a plugin driving one
++ * controller's LED grid: the controller receives the stream once per cable it
++ * exposes, and every unrelated device - including 31.25 kbaud DIN outs, which
++ * take ~70 ms to swallow a grid refresh - has to carry it too. On this box that
++ * put ~650 events per burst through a 500-cell ALSA sequencer pool shared by all
++ * destinations, and the drops that followed hit every device, not just the busy
++ * ones.
++ *
++ * mod-host connects a plugin output port named midi_out_<tag> straight to the
++ * hardware that carries <tag> in its alias. This file is the other half of that:
++ * it names the devices that arrangement owns, so the broadcaster stays off them.
++ *
++ * Format matches /run/looppad-midi-ignore exactly - one case-insensitive
++ * substring per line, matched here against the port's first alias, blank lines
++ * and '#' comments ignored. A missing or unreadable file excludes nothing, so
++ * the default behaviour is unchanged. Override the path with
++ * LOOPPAD_MIDI_OWNED_FILE to test without the hardware attached.
++ *
++ * Two mechanisms rather than one because neither side can derive the other: the
++ * broadcaster cannot see plugin port symbols, and mod-host cannot know which
++ * devices a pedalboard author considers spoken for.
++ */
++#define LP_MIDI_OWNED_FILE "/etc/looppad-midi-owned"
++
++static const char *lp_midi_owned_file(void)
++{
++  const char *const path = getenv("LOOPPAD_MIDI_OWNED_FILE");
++
++  return path != NULL ? path : LP_MIDI_OWNED_FILE;
++}
++
++static bool lp_str_contains_nocase(const char *haystack, const char *needle)
++{
++  const size_t nlen = strlen(needle);
++
++  if (nlen == 0)
++    return false;
++
++  for (size_t i = 0; haystack[i] != '\0'; i++) {
++    size_t j;
++
++    for (j = 0; j < nlen; j++) {
++      if (tolower((unsigned char)haystack[i + j]) != tolower((unsigned char)needle[j]))
++        break;
++    }
++
++    if (j == nlen)
++      return true;
++  }
++
++  return false;
++}
++
++static bool lp_device_is_owned(const char *const alias)
++{
++  char line[128];
++  FILE *fp;
++  bool owned = false;
++
++  if (alias == NULL)
++    return false;
++
++  fp = fopen(lp_midi_owned_file(), "r");
++  if (fp == NULL)
++    return false;
++
++  while (!owned && fgets(line, sizeof(line), fp) != NULL) {
++    char *start = line;
++    char *end;
++
++    end = strchr(start, '#');
++    if (end != NULL)
++      *end = '\0';
++
++    while (*start != '\0' && isspace((unsigned char)*start))
++      start++;
++
++    end = start + strlen(start);
++    while (end != start && isspace((unsigned char)end[-1]))
++      end--;
++    *end = '\0';
++
++    if (*start == '\0')
++      continue;
++
++    owned = lp_str_contains_nocase(alias, start);
++  }
++
++  fclose(fp);
++
++  return owned;
++}
++
+ /* port flags to connect to */
+ static const int target_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsInput;
+ 
+@@ -163,6 +261,9 @@
+        it; we must not write to it. */
+     if (strncmp(aliases[0], "alsa_pcm:Virtual-Raw-MIDI", 25) == 0)
+       return true;
++    /* Claimed by a plugin's device-targeted output - see LP_MIDI_OWNED_FILE. */
++    if (lp_device_is_owned(aliases[0]))
++      return true;
+   }
+ 
+   return false;

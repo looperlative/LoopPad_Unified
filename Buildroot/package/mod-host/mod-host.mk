@@ -22,11 +22,62 @@ MOD_HOST_VERSION = f14a230bf48b42035406d2b2dca038efa4d2abca
 MOD_HOST_SITE = $(call github,mod-audio,mod-host,$(MOD_HOST_VERSION))
 MOD_HOST_LICENSE = GPL-3.0+
 MOD_HOST_LICENSE_FILES = COPYING
-MOD_HOST_DEPENDENCIES = host-pkgconf jack1 lilv readline fftw-single fftw-double
+MOD_HOST_DEPENDENCIES = host-pkgconf jack2 lilv readline fftw-single fftw-double
 
-# MOD_DESKTOP / MODAPP are deliberately left unset. Setting either makes the
-# Makefile link -ljackserver instead of -ljack, which is a jack2 build for the
-# MOD Desktop application; we run jack1 with a standalone mod-host.
+# JACK2, AND THAT IS THE ENTIRE BUILD-SIDE CHANGE FOR IT. mod-host's Makefile
+# decides for itself with
+#
+#   pkg-config --atleast-version=1.9.0 jack   ->   -DHAVE_JACK2
+#
+# so swapping the dependency above is all that is needed; no flag here selects
+# it. What HAVE_JACK2 turns on inside mod-host is
+# effects_aggregated_midi_enable() (src/effects.c), which is wholly inside
+# #ifdef HAVE_JACK2 and loads the mod-midi-merger / mod-midi-broadcaster
+# internal clients. This image does not build those, so see the note in
+# package/mod-ui/0005-host-never-enter-aggregated-midi-without-a-merger.patch -
+# its premise ("this image builds jack1, so they cannot exist here") stops being
+# true on this branch even though its conclusion still holds.
+#
+# The reason for jack2 is not mod-host at all, it is the graph scheduler: see
+# the JACK2 block in configs/looppad_jack_defconfig. mod-host already opens one
+# JACK client per plugin instance ("effect_<n>", effects_add() in
+# src/effects.c), so the pedalboard is already the finest-grained graph a
+# scheduler could be handed. jack1 ran it one client at a time regardless.
+#
+# MOD_DESKTOP / MODAPP are still deliberately left unset. Setting either makes
+# the Makefile link -ljackserver instead of -ljack, which is how mod-host is
+# built to be loaded as a jack2 INTERNAL client - MOD OS does exactly that
+# ("l mod-host mod-host 5555" in jack-internal-session.conf). We run it as a
+# standalone process from S65modhost, so it wants the ordinary -ljack client
+# library. Being an internal client would change nothing about multi-core
+# behaviour: effects_add() opens its per-plugin clients either way.
+#
+# MOD_HMI_ENABLED TURNS ON THE HMI WIDGET-CONTROL INTEGRATION, and only that.
+# It is ours, added by 0004-effects-gate-the-HMI-integration-on-its-own-macro.
+# Without it, effects_hmi_map() answers ERR_HMI_UNAVAILABLE (-403) to every
+# addressing and plugins are never offered LV2_HMI__WidgetControl, so a plugin
+# has no way to drive an LED on the control surface. padd needs that path.
+#
+# Upstream gates it on __MOD_DEVICES__, which we deliberately do NOT define,
+# because that macro also drags in two unrelated changes:
+#
+#   src/socket.c:174     binds the control socket to INADDR_LOOPBACK instead
+#                        of INADDR_ANY, killing remote `nc <device> 5555`
+#                        debugging. mod-ui is local, so nothing else breaks -
+#                        but the debugging is worth keeping.
+#   src/mod-semaphore.h  on GCC < 9.0, replaces POSIX sem_t with a 4-byte
+#                        futex struct.
+#
+# THE SEMAPHORE ONE IS A TRAP, because sys_serial_shm_data_channel embeds a
+# sem_t by value at offset 0 and sizes its ring buffer as
+# 8192 - sizeof(sem_t) - 8. mod-host and padd map the same /sys_msgs segment,
+# so if the two disagree about sizeof(sem_t) they read different head/tail
+# offsets and the ring is silently corrupt from the first message - no error,
+# just wrong bytes. Keeping mod-semaphore.h keyed on __MOD_DEVICES__ means
+# both sides get glibc's sem_t and agree by construction.
+#
+# So: do NOT "tidy" 0004 by generalising src/mod-semaphore.h:4 or
+# src/socket.c:174 to MOD_HMI_ENABLED. The macro is narrow on purpose.
 #
 # CFLAGS and LDFLAGS go through the ENVIRONMENT, not the make command line.
 # The Makefile builds them up with `+=`, and the compile rule relies on the -c
@@ -73,7 +124,7 @@ define MOD_HOST_BUILD_CMDS
 	$(TARGET_MAKE_ENV) \
 		CC="$(TARGET_CC)" \
 		LD="$(TARGET_CC)" \
-		CFLAGS="$(TARGET_CFLAGS) -g" \
+		CFLAGS="$(TARGET_CFLAGS) -g -DMOD_HMI_ENABLED" \
 		LDFLAGS="$(TARGET_LDFLAGS)" \
 		FFTW_THREADS_LIBS="" \
 		STRIP_LDFLAG="" \

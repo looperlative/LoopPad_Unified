@@ -1,5 +1,5 @@
 #!/bin/sh
-# Start the JACK1 audio server on the CS4270 card.
+# Start the JACK2 audio server on the CS4270 card.
 #
 # NOTE THE DEVICE IS plughw, NOT hw. This is not cosmetic - it is a fix.
 #
@@ -36,13 +36,69 @@
 #
 # 'in peak' must read ~0.0001. If it reads 0.0078, the bug is back.
 #
-# The serial LV2 effects chain is a separate JACK client (a future app under
-# ~/Sources/LoopPad_Jack/) that connects to this server and runs the whole
-# chain in one callback. Tune PERIOD/NPERIODS down toward the xrun floor for
-# the lowest latency your chain can sustain.
+# MIDI: "-X seq", AND ITS POSITION ON THE LINE IS PART OF THE FLAG. Under jack1
+# this read "-X alsa_midi" and sat BEFORE -d, because there -X registered a
+# slave driver by name. jack2 has no slave drivers: -X before the backend loads
+# an INTERNAL CLIENT by name, so "-X alsa_midi" there would look for an internal
+# client called alsa_midi, not find one, and leave the server running with no
+# MIDI at all. The MIDI bridge is a parameter of the alsa BACKEND instead
+# (linux/alsa/JackAlsaDriver.cpp: case 'X'), which is why -X seq goes at the END
+# of the line, after -d alsa and its arguments.
+#
+# Both spellings fail silently in their wrong position - jackd starts, the audio
+# works, and there is simply no MIDI and nothing in the log to say why. Check
+# with "jack_lsp | grep midi" after any change here, never by ear.
+#
+# What it does: mirrors every ALSA sequencer port into the JACK graph as
+# system:midi_capture_N / system:midi_playback_N. That is what puts a USB MIDI
+# interface - and the Pisound's DIN pair - in front of mod-host, which
+# auto-connects anything physical to mod-host:midi_in and derives tempo from its
+# beat clock. There is no MIDI at all without this flag.
+#
+# THE system: NAMES COME FREE ON jack2. jack1 needed a patch to produce them
+# (patches/jack1/0001-engine-give-hardware-MIDI-ports-the-system-names) because
+# its bridge registered ports under the device's own name and mod-ui filters the
+# list with name.startswith("system:midi_"). jack2's linux/alsa/alsa_seqmidi.c
+# builds "system:midi_capture_%d" itself and hangs the device name on as an
+# alias, which is exactly what that patch was arranging. It is not carried over.
+#
+# NOT "-X raw". The alsarawmidi driver opens /dev/snd/midiC*D0 directly at
+# startup, which is the same device padd holds open for the Launchpad HMI - they
+# would fight over it. The seq bridge only touches a device when it subscribes
+# to a sequencer port, and it honours /run/looppad-midi-ignore (written by padd,
+# see the patch in board/looppad_jack/patches/jack2) so the HMI Launchpad is
+# never one of them. mod-ui also parses seq-style port aliases and has its
+# alsa-raw naming dead-coded behind "if False".
+#
+# NO "-s" (ALSA soft mode). Soft mode sets the PCM's stop_threshold to "never",
+# so a late period does not stop the stream: jackd carries on, logs nothing, and
+# playback stays wherever the slip left it. Seen on an LP1 after hours of use:
+# playback delay pinned at about -60 frames (jackd writing BEHIND the DMA read
+# pointer; a healthy stream reads +36..+144, see
+# /proc/asound/card*/pcm0p/sub0/status), heard as distortion that came and went
+# with later slips, and "no xruns" in the log the whole time. Without -s the
+# stream stops on the xrun, jackd restarts it aligned - one click - and the xrun
+# is in jackd.log with the client that was late.
+#
+# "-S" IS SYNCHRONOUS MODE AND IT IS NOT OPTIONAL HERE. jack2 defaults to
+# asynchronous mode, where the driver does not wait for the client graph within
+# the cycle and hands over the previous cycle's output instead. That buys xrun
+# tolerance at the cost of ONE WHOLE EXTRA PERIOD of output latency - 1.33 ms
+# here, a silent 50% increase on a 2.67 ms round trip. jack1 had no such mode
+# and was always synchronous, so without -S this branch would quietly ship worse
+# latency than the thing it is trying to speed up. MOD OS runs -S for the same
+# reason. If the graph turns out not to fit in a period, fix the graph.
+#
+# The LV2 effects chain runs in mod-host, which is NOT one client with one
+# callback: it opens a separate JACK client per plugin instance ("effect_<n>"),
+# so what jackd sees is N independent nodes wired together. That is the whole
+# reason this branch runs jack2 - its scheduler overlaps the nodes that do not
+# feed each other, where jack1 walked them one at a time. Tune PERIOD/NPERIODS
+# down toward the xrun floor for the lowest latency your chain can sustain.
 
 PIDFILE="/run/jackd.pid"
 LOGFILE="/var/log/jackd.log"
+. /etc/looppad-cpus    # AUDIO_CPUS, ON_HOUSE_CPUS
 
 # WHICH CARD: written by S45sound into /run/looppad-card once it has confirmed
 # the card actually registered. Two boards share this image - the LP1's CS4270
@@ -69,18 +125,90 @@ ALSA_DEV="plughw:CARD=${CARD_ID}"
 RATE=48000        # matches the CS4270 12.288 MHz / 256 crystal
 PERIOD=64         # frames per period  (~1.33 ms @ 48 kHz)
 NPERIODS=3        # periods of buffering
+# 128 is the user's choice in the web page's settings, for pedalboards that need
+# more time; mod-ui writes the file. Anything else in it means the default.
+[ "$(cat /data/config/buffer_size 2>/dev/null)" = 128 ] && PERIOD=128
 RTPRIO=70         # SCHED_FIFO priority for the JACK RT thread
+
+# DMA_IRQ_PRIO: the bcm2835-i2s DMA completion is what wakes jackd every period.
+# PREEMPT_RT runs each interrupt as a SCHED_FIFO 50 thread, and every one of them
+# is on core 0 (irqaffinity=0): the audio DMA, the WiFi/SD card SDIO (mmc), the
+# I2C bus the pad is polled on (~8000 interrupts/s), USB and Ethernet. At equal
+# FIFO priority they queue behind each other, so a burst on any of them delays
+# the period interrupt and jackd wakes late. Raise the DMA threads above the
+# rest, as rtirq does for sound cards. ALL "DMA IRQ" threads, because which DMA
+# channels the I2S gets is decided by the DMA driver at run time, not by the
+# device tree (on an LP1 it has been GIC 116/117); the others are rare and short.
+# The sound card's own two then move to an audio core (place_audio_irq), where
+# they run above jackd's 70 as well: a few microseconds, and it is what jackd
+# is waiting for.
+DMA_IRQ_PRIO=80
+
+# The IRQ numbers of the sound card's DMA channels. Every line is called "DMA
+# IRQ", so match by order: the driver hands out channels lowest first, and the
+# channels in use (/sys/class/dma, which names the device using each) line up
+# with the "DMA IRQ" lines sorted by hardware interrupt. If the two counts
+# differ - channels sharing a line - print them all: moving the others too costs
+# little, leaving the audio behind brings the dropouts back.
+audio_irqs() {
+    lines=$(awk '/DMA IRQ$/ { sub(":", "", $1); print $(NF-3), $1 }' /proc/interrupts \
+        | sort -n | awk '{ print $2 }')
+    users=$(for c in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        [ -e "/sys/class/dma/dma0chan${c}/slave" ] \
+            && basename "$(readlink -f "/sys/class/dma/dma0chan${c}/slave")"
+    done)
+    if [ "$(echo "${lines}" | wc -l)" = "$(echo "${users}" | wc -l)" ]; then
+        n=0
+        for u in ${users}; do
+            n=$((n + 1))
+            case "${u}" in *.i2s) echo "${lines}" | sed -n "${n}p" ;; esac
+        done | grep . && return
+    fi
+    echo "${lines}"
+}
+
+# The audio interrupt to AUDIO_IRQ_CPU, then the kernel's unbound workers to the
+# house cores. Why, and why never the second without the first: looppad-cpus.
+place_audio_irq() {
+    [ -n "${AUDIO_IRQ_CPU}" ] && [ -n "${HOUSE_MASK}" ] || return 0
+    irqs=$(audio_irqs)
+    [ -n "${irqs}" ] || { echo "jackd: no audio DMA interrupt found, not moved" >&2; return 0; }
+    for irq in ${irqs}; do
+        echo "${AUDIO_IRQ_CPU}" > "/proc/irq/${irq}/smp_affinity_list" 2>/dev/null \
+            || { echo "jackd: could not move IRQ ${irq} to core ${AUDIO_IRQ_CPU}" >&2; return 0; }
+    done
+    echo "${HOUSE_MASK}" > /sys/devices/virtual/workqueue/cpumask 2>/dev/null \
+        || echo "jackd: could not confine the kernel's workers" >&2
+    echo "jackd: audio interrupts" ${irqs} "on core ${AUDIO_IRQ_CPU}"
+}
 
 # Exported so JACK clients (started as root) find the same server.
 export JACK_NO_AUDIO_RESERVATION=1
 
 case "$1" in
     start)
+        # pusa mode: pusalp1 owns the audio hardware and the pad, and none
+        # of the JACK/MOD stack runs. See /usr/bin/looppad-mode.
+        if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+            echo "jackd: pusa mode, not starting"
+            exit 0
+        fi
         if [ -z "${CARD_ID}" ] || ! grep -qw "${CARD_ID}" /proc/asound/cards 2>/dev/null; then
             echo "jackd: no known sound card present (looked for LooperlativeLP1," \
                  "pisound), not starting"
             exit 0
         fi
+        # The audio DMA interrupt above the rest of core 0. See DMA_IRQ_PRIO.
+        for c in /proc/[0-9]*/comm; do
+            case "$(cat "${c}" 2>/dev/null)" in
+                irq/*-DMA\ IRQ)
+                    p="${c#/proc/}"; p="${p%/comm}"
+                    chrt -f -p "${DMA_IRQ_PRIO}" "${p}" >/dev/null 2>&1 \
+                        || echo "jackd: could not raise ${p} ($(cat "${c}"))" >&2
+                    ;;
+            esac
+        done
+        place_audio_irq
         echo "Starting jackd on ${ALSA_DEV} (${RATE} Hz, ${PERIOD}x${NPERIODS})..."
         # The redirect has to happen INSIDE the child. busybox
         # start-stop-daemon -b detaches the daemon from the inherited stdio, so
@@ -88,9 +216,11 @@ case "$1" in
         # and the log stays 0 bytes - which is exactly how a failing service
         # ends up silent. Run it under a shell that redirects, then execs.
         start-stop-daemon -S -b -m -p "${PIDFILE}" \
-            -x /bin/sh -- -c "exec /usr/bin/jackd \
-                -R -P ${RTPRIO} \
-                -d alsa -d ${ALSA_DEV} -r ${RATE} -p ${PERIOD} -n ${NPERIODS} -s \
+            -x /bin/sh -- -c "export JACK_RT_CPUS=${AUDIO_CPUS}; \
+                exec ${ON_HOUSE_CPUS} /usr/bin/jackd \
+                -R -P ${RTPRIO} -S \
+                -d alsa -d ${ALSA_DEV} -r ${RATE} -p ${PERIOD} -n ${NPERIODS} \
+                -X seq \
                 >> ${LOGFILE} 2>&1"
 
         i=0

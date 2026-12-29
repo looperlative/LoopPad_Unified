@@ -1,9 +1,14 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * launchpad -- the Novation Launchpad Mini MK3 8x8 grid as an LED surface.
  *
  * The protocol constants here (programmer-mode SysEx, the row table, the
  * colour-spec message layout, the palette indices) come from the driver in
- * ~/Sources/jacklp1/launchpad.c. Everything that file does with them is looper
+ * pusalp1. Everything that program does with them is looper
  * state, so only the constants and the diff-against-shadow idea came across.
  *
  * Grid indices run 0..63 in reading order: index 0 is the TOP-LEFT pad, index 7
@@ -55,6 +60,17 @@ void launchpad_invalidate(void);
 
 /* Record the wanted state for one pad. Nothing goes out until the flush. */
 void launchpad_set(int index, unsigned char colour, int flash);
+
+/*
+ * Record the wanted state as arbitrary 8-bit RGB, which the Mini MK3 supports
+ * natively (lighting type 3) at 7-bit resolution per channel -- the halving
+ * happens here, because a SysEx data byte of 0x80 or more would terminate the
+ * message and desynchronise the device's parser.
+ *
+ * No flash argument: the device's Flashing type alternates two PALETTE entries
+ * and cannot be combined with this, so blinking is done by repainting instead.
+ */
+void launchpad_set_rgb(int index, unsigned char r, unsigned char g, unsigned char b);
 
 /* Send whatever changed since the last flush. Returns -1 if the device went
  * away (lp_midi has already closed it). */

@@ -1,0 +1,141 @@
+From: LoopPad_Jack
+Subject: [PATCH] effects: do not race the audio thread on a trigger port
+
+A footswitch addressed to a pprops:trigger port fires on about half its
+presses. Measured on hardware with counters at every stage - Launchpad to padd,
+padd to the pty, pty to mod-ui, mod-ui to mod-host, and mod-host to the plugin -
+thirty presses arrived as thirty at every stage and reached the plugin as
+FOURTEEN. Twice, with the same count both runs. Nothing logged anywhere.
+
+Two threads write the same port with nothing between them.
+
+effects_set_parameter(), on the socket thread:
+
+    *last_prev = *last_buffer = value;
+
+ProcessPlugin(), on the audio thread, immediately after lilv_instance_run():
+
+    if ((port->hints & HINT_TRIGGER) && floats_differ_enough(port->prev_value, port->def_value))
+        port->prev_value = *(port->buffer) = port->def_value;
+
+A plugin reads a trigger port near the top of its run() - it has to, the pulse
+is the whole message. So a write that lands after that read but before the reset
+is erased without the plugin ever seeing it, and the press is gone with no error
+on any path. The window is the plugin's own run() time: for the reverb this was
+found in, 265 us of a 1333 us period at 64 frames.
+
+That accounts for a fifth of the losses, not half, and the rest is the two
+stores tearing against the reset's two stores. `*last_prev = *last_buffer =
+value` is not one operation. Interleave it so the buffer is set to the pulse and
+prev_value is then cleared by the reset, and the port is left reading 1 with
+prev_value at 0 - a state where floats_differ_enough() is false, so the reset
+never fires again and the port STAYS high. Every later press then writes 1 over
+1, which is no edge at all, until something else moves prev_value. Bursts of
+consecutive dead presses, which is what the timestamps show.
+
+THE FIX IS TO GIVE THE BUFFER ONE WRITER. For a trigger port the control thread
+now leaves the buffer alone and records the request; the audio thread applies it
+at the top of the cycle, in the loop over input control ports that already runs
+there, and the existing reset clears it after run(). The pulse is therefore live
+for exactly one whole run() and cannot be torn, missed or left stuck.
+
+One atomic exchange per trigger port per cycle, no allocation and no lock, so it
+is safe where it runs. The fields are zeroed by the mod_calloc() that allocates
+every port.
+
+Two presses inside a single cycle still collapse into one pulse - the second
+overwrites trigger_value before the audio thread sees the first. At 64 frames
+that is a 1.3 ms window and a player cannot hit it; a MIDI clock driving the
+same port could, and would need a counter rather than a flag.
+
+Non-trigger ports are untouched and still take the direct write: they carry a
+level, not an edge, so a torn update settles on the next one and there is
+nothing to miss.
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -34,6 +34,7 @@
+ #include <limits.h>
+ #include <math.h>
+ #include <pthread.h>
++#include <stdatomic.h>
+ #include <sys/stat.h>
+ 
+ #ifdef _WIN32
+@@ -358,6 +359,13 @@
+     float max_value;
+     float def_value;
+     float prev_value;
++    /*
++     * A trigger pulse requested by the control thread but not yet shown to the
++     * plugin. See effects_set_parameter() and ProcessPlugin() for why the
++     * buffer itself is not written from there. Zeroed by mod_calloc().
++     */
++    float trigger_value;
++    atomic_bool trigger_pending;
+     LilvScalePoints* scale_points;
+     cv_source_t* cv_source;
+     pthread_mutex_t cv_source_mutex;
+@@ -1945,6 +1953,18 @@
+     {
+         port = effect->input_control_ports[i];
+ 
++        /*
++         * Show the plugin a trigger pulse requested since the last cycle. This
++         * runs before lilv_instance_run(), and the reset further down runs
++         * after it, so the value is live for exactly one whole run() and the
++         * plugin cannot miss the edge.
++         */
++        if ((port->hints & HINT_TRIGGER)
++            && atomic_exchange_explicit(&port->trigger_pending, false, memory_order_acquire))
++        {
++            port->prev_value = *(port->buffer) = port->trigger_value;
++        }
++
+         if (port->cv_source)
+         {
+             if (pthread_mutex_trylock(&port->cv_source_mutex) != 0)
+@@ -6174,6 +6194,7 @@
+ 
+     static int last_effect_id = -1;
+     static const char *last_symbol = NULL;
++    static port_t *last_port = NULL;
+     static float *last_buffer, *last_prev, last_min, last_max;
+ #ifdef WITH_EXTERNAL_UI_SUPPORT
+     static enum PortHints *last_hints;
+@@ -6191,6 +6212,13 @@
+                 else if (value > last_max)
+                     value = last_max;
+ 
++                if (last_port->hints & HINT_TRIGGER)
++                {
++                    last_port->trigger_value = value;
++                    atomic_store_explicit(&last_port->trigger_pending, true, memory_order_release);
++                    return SUCCESS;
++                }
++
+                 *last_buffer = *last_prev = value;
+ #ifdef WITH_EXTERNAL_UI_SUPPORT
+                 *last_hints |= HINT_SHOULD_UPDATE;
+@@ -6204,6 +6232,7 @@
+         {
+             // stores the data of the current control
+             last_effect_id = effect_id;
++            last_port = port;
+             last_min = port->min_value;
+             last_max = port->max_value;
+             last_buffer = port->buffer;
+@@ -6215,6 +6244,13 @@
+             else if (value > last_max)
+                 value = last_max;
+ 
++            if (port->hints & HINT_TRIGGER)
++            {
++                port->trigger_value = value;
++                atomic_store_explicit(&port->trigger_pending, true, memory_order_release);
++                return SUCCESS;
++            }
++
+             *last_prev = *last_buffer = value;
+ 
+ #ifdef WITH_EXTERNAL_UI_SUPPORT

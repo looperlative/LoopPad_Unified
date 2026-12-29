@@ -1,0 +1,88 @@
+#!/bin/sh
+# looppad-mode - which application stack this unit runs.
+#
+#   looppad-mode               print the effective mode: "pusa" or "jack"
+#   looppad-mode get           same
+#   looppad-mode configured    print what /data/config/looppad_mode asks for
+#   looppad-mode set pusa|jack [--reboot]
+#
+# One image, two stacks:
+#
+#   jack  JACK2 + mod-host + mod-ui + padd (the LoopPad_Jack platform).
+#         Works on both boards (LP1 and Pisound).
+#   pusa  pusalp1, the LP1 looper that LoopPad_OS ships. It drives the
+#         CS4270 over I2S directly through /dev/mem, so no audio overlay may be
+#         loaded (S06boardvariant handles that) and none of the JACK stack runs.
+#         LP1 board only.
+#
+# Where the choice comes from, in order:
+#   pad buttons at power-on    LP1 only, standard pad rotation: hold
+#                              lower-left for pusa or lower-right for jack
+#                              until it lights. S06boardvariant reads them
+#                              (looppad-bootkeys) and writes /data/config.
+#   /boot/looppad-mode.txt     one word, written from a PC with the card in a
+#                              reader. S05firstboot moves it into /data at the
+#                              next boot and deletes it from /boot.
+#   /data/config/looppad_mode  the persistent setting.
+#   default                    jack on a freshly flashed card. A card migrated
+#                              from LoopPad_OS gets pusa (S04migrate).
+#
+# Changing the mode takes a reboot: the audio overlay is read by the firmware.
+# S06boardvariant rewrites looppad-board.txt and reboots once by itself.
+
+CONF=/data/config/looppad_mode
+VARIANT=/run/looppad-variant     # written by S06boardvariant: lp1 | pisound
+
+configured() {
+    m=$(tr -d ' \t\r\n' < "${CONF}" 2>/dev/null | tr 'A-Z' 'a-z')
+    case "${m}" in
+        pusa|jack) echo "${m}" ;;
+        *)         echo jack ;;
+    esac
+}
+
+effective() {
+    m=$(configured)
+    if [ "${m}" = pusa ] && [ "$(cat "${VARIANT}" 2>/dev/null)" = pisound ]; then
+        echo "looppad-mode: pusa mode needs an LP1 board; this is a Pisound." \
+             "Running jack." >&2
+        m=jack
+    fi
+    echo "${m}"
+}
+
+case "${1:-get}" in
+    get|"")      effective ;;
+    configured)  configured ;;
+    set)
+        case "$2" in
+            pusa|jack) ;;
+            *) echo "usage: looppad-mode set pusa|jack [--reboot]" >&2; exit 2 ;;
+        esac
+        if [ "$2" = pusa ]; then
+            if [ "$(cat "${VARIANT}" 2>/dev/null)" = pisound ]; then
+                echo "looppad-mode: pusa mode needs an LP1 board; this is a Pisound." \
+                     "Nothing changed." >&2
+                exit 1
+            fi
+            if [ ! -x /usr/bin/pusalp1 ]; then
+                echo "looppad-mode: this image has no pusalp1. Nothing changed." >&2
+                exit 1
+            fi
+        fi
+        mountpoint -q /data || { echo "looppad-mode: /data not mounted" >&2; exit 1; }
+        mkdir -p /data/config
+        echo "$2" > "${CONF}.new" && mv -f "${CONF}.new" "${CONF}"
+        sync
+        if [ "$3" = "--reboot" ]; then
+            echo "looppad-mode: set to $2, rebooting"
+            reboot
+        else
+            echo "looppad-mode: set to $2; takes effect at the next reboot"
+        fi
+        ;;
+    *)
+        echo "usage: looppad-mode [get|configured|set pusa|jack [--reboot]]" >&2
+        exit 2
+        ;;
+esac

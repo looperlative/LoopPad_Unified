@@ -1,0 +1,11 @@
+# Appended verbatim to the staged manifest.ttl by build-dpf.sh. mod-ui only
+# finds a modgui if the manifest points at it, and mod-lv2-data's manifest for
+# MaPitchshift names MaPitchshift_dsp.ttl and nothing else.
+#
+# A separate statement rather than an edit to upstream's rdfs:seeAlso list, so
+# the overlay never has to track changes to that file - the davemollen bundles
+# do the same thing. rdfs: is written out in full because whether upstream
+# happens to declare that prefix is not this file's business.
+
+<http://distrho.sf.net/plugins/MaPitchshift>
+    <http://www.w3.org/2000/01/rdf-schema#seeAlso> <modgui.ttl> .

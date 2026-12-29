@@ -1,0 +1,217 @@
+From: LoopPad_Jack
+Subject: [PATCH] midi: carry program change addressings through the UI
+
+Companion to patches/mod-host/0008-effects-let-a-Program-Change-drive-an-addressing.patch,
+which lets a Program Change be MIDI-learnt onto a control by giving it a
+pseudo-controller number of MIDI_PROGRAM_AS_CC_BASE + program, in the same way
+upstream already gives pitchbend the out-of-range controller number 131.
+
+NAMING IT. mod-ui's actuator URIs are the one place a controller number is
+turned back into something a human reads, so `Ch.<n>_PC#<program>` joins
+`Ch.<n>_CC#<num>` and `Ch.<n>_Pbend`, in addressings.py and in hardware.js,
+which each keep their own copy of the encoding.
+
+READING IT BACK. utils_lilv.cpp gates every midi:binding it loads from a
+pedalboard with
+
+    mchantest >= 0 && mchantest < 16 && mctrltest >= 0 && mctrltest < 255
+
+and a program change is 256..383, so it failed that test and the binding was
+dropped with mchan left at -1 - which mod/host.py takes as "not addressed" and
+skips. The binding saved correctly and vanished on every load, so it had to be
+re-learnt after each mod-ui restart or reboot. Pitchbend's 131 passes the same
+gate, which is why pitchbend survives a reload and this did not. The bound is
+now MAX_MIDI_BINDING_CONTROL, defined once at the top of the file.
+
+The backing field had to widen with it: PedalboardMidiControl.control was
+uint8_t, so even without the range check 269 would have truncated to 13 and come
+back as CC#13 - a wrong binding rather than a missing one, which is worse.
+
+THE CTYPES MIRROR IN modtools/utils.py MUST TRACK THAT STRUCT. libmod_utils.so
+is loaded through ctypes and the field list is a layout declaration, not
+documentation: widening one side alone would misread every binding in the file,
+not only program changes. The pair was verified with offsetof against
+ctypes offsets on the target ABI - size 16, channel 0, control 2, hasRanges 4,
+minimum 8, maximum 12, where the uint8_t version packed to 12 bytes.
+
+`modes` on the MIDI-Learn actuator is deliberately left alone. Which message a
+switch sends is not known until it is pressed, so the addressing dialog cannot
+narrow the port types up front; mod-host refuses at learn time instead - a
+Program Change carries no value, so it will only bind to a trigger, a toggle or
+bypass, and learn stays armed if you press it on a knob.
+
+WHILE HERE: get_midi_cc_from_uri() could not read back a pitchbend URI. It split
+on "_CC#", which a `Ch.4_Pbend` URI does not contain, so it took the length-1
+branch, printed its error and returned (-1,-1) - and the `data[1].endswith("_Pbend")`
+test inside the length-2 branch was unreachable, since data[1] is whatever
+follows "_CC#". host.py calls this when an existing addressing is changed, so a
+pitchbend binding was silently dropped at that point. Splitting on the first "_"
+and dispatching on the suffix handles all three forms, and the parse is now
+anchored on the prefix and digit-checked so that a malformed URI still reaches
+the error path instead of raising ValueError out of int().
+
+--- a/html/js/hardware.js
++++ b/html/js/hardware.js
+@@ -23,10 +23,18 @@ var cvModes = ":float:integer:bypass:toggled:"
+ // use pitchbend as midi cc, with an invalid MIDI controller number
+ var MIDI_PITCHBEND_AS_CC = 131
+ 
++// and program change as one midi cc per program number, above the 8-bit range
++// that pitchbend's 131 already sits in. Must match mod-host.
++var MIDI_PROGRAM_AS_CC_BASE = 256
++
+ function create_midi_cc_uri (channel, controller) {
+     if (controller == MIDI_PITCHBEND_AS_CC) {
+         return sprintf("%sCh.%d_Pbend", kMidiCustomPrefixURI, channel+1)
+     }
++    if (controller >= MIDI_PROGRAM_AS_CC_BASE) {
++        return sprintf("%sCh.%d_PC#%d", kMidiCustomPrefixURI, channel+1,
++                       controller - MIDI_PROGRAM_AS_CC_BASE)
++    }
+     return sprintf("%sCh.%d_CC#%d", kMidiCustomPrefixURI, channel+1, controller)
+ }
+ 
+@@ -1354,7 +1362,14 @@ function HardwareManager(options) {
+         var actuator_uri = create_midi_cc_uri(channel, control)
+ 
+         if (self.addressingsByPortSymbol[instanceAndSymbol] == kMidiLearnURI) {
+-            var controlstr = (control == MIDI_PITCHBEND_AS_CC) ? "Pitchbend" : ("Controller #" + control)
++            var controlstr
++            if (control == MIDI_PITCHBEND_AS_CC) {
++                controlstr = "Pitchbend"
++            } else if (control >= MIDI_PROGRAM_AS_CC_BASE) {
++                controlstr = "Program #" + (control - MIDI_PROGRAM_AS_CC_BASE)
++            } else {
++                controlstr = "Controller #" + control
++            }
+             new Notification('info', "Parameter mapped to MIDI " + controlstr + ", Channel " + (channel+1), 8000)
+         }
+ 
+--- a/mod/addressings.py
++++ b/mod/addressings.py
+@@ -47,6 +47,10 @@ from mod.mod_protocol import (
+ # use pitchbend as midi cc, with an invalid MIDI controller number
+ MIDI_PITCHBEND_AS_CC = 131
+ 
++# and program change as one midi cc per program number, above the 8-bit range
++# that pitchbend's 131 already sits in. Must match mod-host.
++MIDI_PROGRAM_AS_CC_BASE = 256
++
+ # Special URI for non-addressed controls
+ kNullAddressURI = "null"
+ 
+@@ -1565,17 +1569,22 @@ class Addressings(object):
+     def create_midi_cc_uri(self, channel, controller):
+         if controller == MIDI_PITCHBEND_AS_CC:
+             return "%sCh.%d_Pbend" % (kMidiCustomPrefixURI, channel+1)
++        if controller >= MIDI_PROGRAM_AS_CC_BASE:
++            return "%sCh.%i_PC#%i" % (kMidiCustomPrefixURI, channel+1,
++                                      controller - MIDI_PROGRAM_AS_CC_BASE)
+         return "%sCh.%i_CC#%i" % (kMidiCustomPrefixURI, channel+1, controller)
+ 
+     def get_midi_cc_from_uri(self, uri):
+-        data = uri.replace(kMidiCustomPrefixURI+"Ch.","",1).split("_CC#",1)
+-        if len(data) == 2:
+-            channel = int(data[0])-1
+-            if data[1].endswith("_Pbend"):
+-                controller = MIDI_PITCHBEND_AS_CC
+-            else:
+-                controller = int(data[1])
+-            return (channel, controller)
++        if uri.startswith(kMidiCustomPrefixURI+"Ch."):
++            data = uri[len(kMidiCustomPrefixURI)+3:].split("_",1)
++            if len(data) == 2 and data[0].isdigit():
++                channel = int(data[0])-1
++                if data[1] == "Pbend":
++                    return (channel, MIDI_PITCHBEND_AS_CC)
++                if data[1].startswith("PC#") and data[1][3:].isdigit():
++                    return (channel, MIDI_PROGRAM_AS_CC_BASE + int(data[1][3:]))
++                if data[1].startswith("CC#") and data[1][3:].isdigit():
++                    return (channel, int(data[1][3:]))
+ 
+         print("ERROR: get_midi_cc_from_uri() called with invalid uri:", uri)
+         return (-1,-1)
+--- a/modtools/utils.py
++++ b/modtools/utils.py
+@@ -397,7 +397,8 @@ class PluginInfo_Essentials(Structure):
+ class PedalboardMidiControl(Structure):
+     _fields_ = [
+         ("channel", c_int8),
+-        ("control", c_uint8),
++        # 16-bit, matching utils.h - holds a program change as 256 + program
++        ("control", c_uint16),
+         # ranges added in v1.2, flag needed for old format compatibility
+         ("hasRanges", c_bool),
+         ("minimum", c_float),
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -233,7 +233,9 @@ typedef struct {
+ 
+ typedef struct {
+     int8_t channel;
+-    uint8_t control;
++    // 16-bit: a midi:binding can hold a program change, encoded above the CC
++    // range as MIDI_PROGRAM_AS_CC_BASE + program. Mirrored in modtools/utils.py.
++    uint16_t control;
+     // ranges added in v1.2, flag needed for old format compatibility
+     bool hasRanges;
+     float minimum;
+--- a/utils/utils_lilv.cpp
++++ b/utils/utils_lilv.cpp
+@@ -45,6 +45,12 @@
+ # include <sched.h>
+ #endif
+ 
++// A midi:binding's controllerNumber is not always a MIDI controller number:
++// pitchbend is stored as 131 and a program change as 256 + program. Anything at
++// or above this is not a binding we know how to restore. Must match mod-host's
++// MIDI_PROGRAM_AS_CC_BASE (256) and mod/addressings.py.
++#define MAX_MIDI_BINDING_CONTROL 384
++
+ #ifdef _WIN32
+ # include <io.h>
+ # include <shlobj.h>
+@@ -5039,7 +5045,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
+                                   continue;
+ 
+                               int8_t mchan = -1;
+-                              uint8_t mctrl = 0;
++                              uint16_t mctrl = 0;
+                               float minimum = 0.0f, maximum = 1.0f;
+                               bool hasRanges = false;
+ 
+@@ -5053,10 +5059,10 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
+                                       const int mchantest = lilv_node_as_int(bindChan);
+                                       const int mctrltest = lilv_node_as_int(bindCtrl);
+ 
+-                                      if (mchantest >= 0 && mchantest < 16 && mctrltest >= 0 && mctrltest < 255)
++                                      if (mchantest >= 0 && mchantest < 16 && mctrltest >= 0 && mctrltest < MAX_MIDI_BINDING_CONTROL)
+                                       {
+                                           mchan = (int8_t)mchantest;
+-                                          mctrl = (uint8_t)mctrltest;
++                                          mctrl = (uint16_t)mctrltest;
+ 
+                                           LilvNode* const bindMin = lilv_world_get(w, bind, lv2_minimum, nullptr);
+                                           LilvNode* const bindMax = lilv_world_get(w, bind, lv2_maximum, nullptr);
+@@ -5286,7 +5292,7 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
+                 {
+                     float value;
+                     int8_t mchan = -1;
+-                    uint8_t mctrl = 0;
++                    uint16_t mctrl = 0;
+                     float minimum = 0.0f, maximum = 0.0f;
+                     bool hasRanges = false;
+ 
+@@ -5300,10 +5306,10 @@ const PedalboardInfo* get_pedalboard_info(const char* const bundle)
+                             const int mchantest = lilv_node_as_int(bindChan);
+                             const int mctrltest = lilv_node_as_int(bindCtrl);
+ 
+-                            if (mchantest >= 0 && mchantest < 16 && mctrltest >= 0 && mctrltest < 255)
++                            if (mchantest >= 0 && mchantest < 16 && mctrltest >= 0 && mctrltest < MAX_MIDI_BINDING_CONTROL)
+                             {
+                                 mchan = (int8_t)mchantest;
+-                                mctrl = (uint8_t)mctrltest;
++                                mctrl = (uint16_t)mctrltest;
+ 
+                                 LilvNode* const bindMin = lilv_world_get(w, bind, lv2_minimum, nullptr);
+                                 LilvNode* const bindMax = lilv_world_get(w, bind, lv2_maximum, nullptr);

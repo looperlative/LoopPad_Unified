@@ -1,0 +1,204 @@
+#!/bin/sh
+# looppad-rollback - take a card that was upgraded from LoopPad_OS back to
+# LoopPad_OS, from a USB stick, with nothing but the stick.
+#
+#   looppad-rollback [DISK]     roll back now; DISK (sdb) is the rollback
+#                               stick, whose removal ends a failure display
+#
+# Run by looppad-usbwatch (S71usbwatch) when a rollback stick goes in.
+#
+# A ROLLBACK STICK has, at the top of a partition (any USB disk):
+#     looppad-rollback/ROLLBACK-TO-LOOPPAD-OS.txt
+# (looppad-<v>-rollback-usb.zip, unzipped). It is a separate zip from the
+# upgrade on purpose: a stick left in after an upgrade must not undo it.
+#
+# WHY IT CAN BE THIS SIMPLE. The USB upgrade never moved LoopPad_OS: its rootfs
+# is still slot A (p2), its /data is /data (p3), its boot files are in the boot
+# root and copied in /boot/legacy/. This OS boots from slots/B/ through
+# os_prefix in config.txt. Going back is putting LoopPad_OS's config.txt back.
+#
+# EVERY STEP LEAVES A CARD THAT BOOTS:
+#   1. check everything first, change nothing       (fail: red, stay on this OS)
+#   2. /data/bin/pusalp1 must be the 32-bit LoopPad_OS app - LoopPad_OS runs
+#      whatever is there. The upgrade leaves it in place; if it has gone since,
+#      /usr/libexec/lpupgrade carries a copy. (1) checks that one is there.
+#   3. config.txt -> boots slots/B/ via os_prefix   (already so, unless the card
+#      was migrated by an early upgrader that copied slot B into the root)
+#   4. LoopPad_OS's files from /boot/legacy into the boot root (not read by the
+#      firmware while os_prefix is set)
+#   5. config.txt -> LoopPad_OS's own, write-then-rename
+# then green, and a reboot into LoopPad_OS. /data is not touched beyond (2).
+#
+# The pads show progress like the upgrade: blue fill, amber while the boot
+# partition is written, green when done, red with the failed step blinking.
+# Log: /data/log/rollback.log
+
+LPU=/usr/libexec/lpupgrade
+LOG=/data/log/rollback.log
+LEDD_PID=""
+
+log() {
+    echo "rollback: $*"
+    echo "$(cut -d' ' -f1 /proc/uptime)s $*" >> "${LOG}" 2>/dev/null
+    logger -t looppad-rollback "$*" 2>/dev/null || true
+}
+
+led() { "${LPU}" led "$@" >/dev/null 2>&1; }
+
+. /usr/lib/looppad/stick.sh
+
+# The stick is in: the one we were given, or (run by hand) one with the trigger.
+STICK_DISK=""
+stick_in() {
+    [ -n "${STICK_DISK}" ] || STICK_DISK=$(find_stick_with looppad-rollback/ROLLBACK-TO-LOOPPAD-OS.txt)
+    disk_present "${STICK_DISK}"
+}
+
+# 32-bit little-endian ARM ELF (EI_CLASS=1, e_machine=40)?
+is_arm32_elf() {
+    [ -f "$1" ] || return 1
+    hdr=$(od -An -tx1 -N20 "$1" 2>/dev/null | tr -d ' \n')
+    case "${hdr}" in 7f454c4601*) ;; *) return 1 ;; esac
+    [ "$(echo "${hdr}" | cut -c37-40)" = "2800" ]
+}
+
+restart_app() {
+    [ -n "${LEDD_PID}" ] && kill -TERM "${LEDD_PID}" 2>/dev/null
+    sleep 1
+    /etc/init.d/S90pusalp1 start >/dev/null 2>&1
+}
+
+# Before anything was changed: red, then back to normal on this OS once the
+# stick is out.
+abort() {
+    STEP_FAILED=$1; shift
+    log "FAILED at step ${STEP_FAILED}, nothing changed: $*"
+    led danger off
+    led fail "${STEP_FAILED}"
+    while stick_in; do sleep 1; done
+    restart_app
+    exit 1
+}
+
+# After the boot partition was touched: every intermediate state boots, but
+# say so, and reboot into whatever config.txt says now.
+abort_after_write() {
+    log "FAILED at step $1 after changing the boot partition: $2;" \
+        "config.txt now: $(grep -m1 -E '^(os_prefix|kernel)=' /boot/config.txt)"
+    mount -o remount,ro /boot 2>/dev/null
+    led danger off
+    led fail "$1"
+    while stick_in; do sleep 1; done
+    sync
+    reboot
+    exit 1
+}
+
+copy_atomic() {         # copy_atomic SRC DST
+    cp -f "$1" "$2.new" && sync && mv -f "$2.new" "$2"
+}
+
+rollback() {
+    mkdir -p /data/log
+    log "rollback to LoopPad_OS requested"
+
+    # --- 0: checks, nothing changed yet -------------------------------------
+    STEP=0
+    [ -x "${LPU}" ] || { log "no ${LPU} in this image: cannot show progress or restore the app"; exit 1; }
+    /etc/init.d/S90pusalp1 stop >/dev/null 2>&1
+    "${LPU}" ledd &
+    LEDD_PID=$!
+    sleep 1
+    led step 0
+
+    [ -f /boot/legacy/config.txt ] && [ -f /boot/legacy/zImage ] && \
+        [ -f /boot/legacy/cmdline.txt ] \
+        || abort 0 "no LoopPad_OS boot files in /boot/legacy - this card was not upgraded from LoopPad_OS"
+    grep -q 'root=/dev/mmcblk0p2' /boot/legacy/cmdline.txt \
+        || abort 0 "/boot/legacy/cmdline.txt does not boot p2"
+    [ -d /boot/slots/B ] && [ -f /boot/slots/B/kernel8.img ] \
+        || abort 0 "no /boot/slots/B - unexpected layout"
+    SLOT_A=$(looppad-parts SLOT_A)
+    [ "${SLOT_A}" = /dev/mmcblk0p2 ] || abort 0 "slot A is ${SLOT_A}, not LoopPad_OS's p2"
+    mkdir -p /tmp/rb-slota
+    mount -o ro "${SLOT_A}" /tmp/rb-slota 2>/dev/null || abort 0 "cannot mount ${SLOT_A}"
+    ok=0
+    [ -f /tmp/rb-slota/etc/init.d/S90pusalp1 ] && is_arm32_elf /tmp/rb-slota/bin/busybox && ok=1
+    umount /tmp/rb-slota 2>/dev/null
+    [ "${ok}" = 1 ] || abort 0 "${SLOT_A} does not hold LoopPad_OS any more (overwritten by an upgrade?)"
+    BOOT_FREE_K=$(df -k /boot | awk 'NR==2 {print $4}')
+    [ "${BOOT_FREE_K:-0}" -ge 40000 ] || abort 0 "boot partition too full"
+    # LoopPad_OS needs its 32-bit app: the one on the card, or the one in lpupgrade.
+    if ! is_arm32_elf /data/bin/pusalp1; then
+        rm -f /tmp/rb-app
+        "${LPU}" extract-app /tmp/rb-app >/dev/null 2>&1 && is_arm32_elf /tmp/rb-app \
+            || { rm -f /tmp/rb-app; abort 0 "the LoopPad_OS app (32-bit pusalp1) is no longer on this card"; }
+        rm -f /tmp/rb-app
+    fi
+    log "checks passed"
+
+    # --- 1: the app LoopPad_OS will run -------------------------------------
+    STEP=1
+    led step 1
+    if ! is_arm32_elf /data/bin/pusalp1; then
+        [ -f /data/bin/pusalp1 ] && mv -f /data/bin/pusalp1 /data/bin/pusalp1.aarch64
+        "${LPU}" extract-app /data/bin/pusalp1 || abort 1 "cannot install the LoopPad_OS app"
+        log "installed the LoopPad_OS app in /data/bin (64-bit one kept as pusalp1.aarch64)"
+    fi
+    is_arm32_elf /data/bin/pusalp1 || abort 1 "/data/bin/pusalp1 is not a LoopPad_OS app"
+    rm -f /data/.lpupgrade-state
+    sync
+
+    # --- 2..4: the boot partition -------------------------------------------
+    led danger on
+    STEP=2
+    led step 2
+    mount -o remount,rw /boot 2>/dev/null || abort 2 "cannot write the boot partition"
+    rm -f /boot/tryboot.txt
+    if ! grep -q '^os_prefix=slots/B/' /boot/config.txt; then
+        # An early upgrader copied slot B into the boot root. Boot it from
+        # slots/B/ instead before LoopPad_OS's files go back into the root.
+        { echo "[all]"; echo "os_prefix=slots/B/"; cat /boot/config.txt; } > /boot/config.txt.new \
+            && sync && mv -f /boot/config.txt.new /boot/config.txt && sync \
+            || abort_after_write 2 "cannot point config.txt at slots/B"
+        log "config.txt now boots slots/B (was booting the boot root)"
+    fi
+
+    STEP=3
+    led step 3
+    for f in zImage cmdline.txt bcm2711-rpi-4-b.dtb start4.elf fixup4.dat; do
+        [ -f "/boot/legacy/${f}" ] || continue
+        copy_atomic "/boot/legacy/${f}" "/boot/${f}" || abort_after_write 3 "cannot restore ${f}"
+    done
+    if [ -d /boot/legacy/overlays ]; then
+        rm -rf /boot/overlays.new
+        cp -r /boot/legacy/overlays /boot/overlays.new && rm -rf /boot/overlays && \
+            mv /boot/overlays.new /boot/overlays || abort_after_write 3 "cannot restore overlays"
+    fi
+    sync
+
+    STEP=4
+    led step 4
+    copy_atomic /boot/legacy/config.txt /boot/config.txt || abort_after_write 4 "cannot restore config.txt"
+    sync
+    mount -o remount,ro /boot 2>/dev/null
+    led danger off
+
+    date > /data/.rolled-back-to-looppad-os
+    sync
+    log "done: config.txt is LoopPad_OS's again; rebooting into it"
+    led success
+    sleep 3
+    reboot
+}
+
+case "$1" in
+    ""|sd*)
+        STICK_DISK=$1
+        rollback
+        ;;
+    *)
+        echo "usage: looppad-rollback [DISK]" >&2
+        exit 2
+        ;;
+esac

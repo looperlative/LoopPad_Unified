@@ -1,12 +1,16 @@
 # <device>          <mountpoint>  <type>   <options>                        <dump> <pass>
-# A/B layout: p1=boot p2=rootfsA p3=rootfsB p4=data
+# A/B layout: p1=boot p2=rootfsA p3=rootfsB p4=data on a freshly flashed card;
+# p3=data p4=rootfsB on a card migrated from LoopPad_OS.
+#
+# /data is NOT listed here: which partition holds it depends on the layout, so
+# S00mount mounts it from /usr/bin/looppad-parts (which reads
+# /boot/looppad-parts.txt, written by the upgrader) after this file is applied.
 # There is deliberately no entry for "/": the active rootfs is p2 or p3
 # depending on the slot, so any fixed device path here would be wrong half the
 # time. busybox mount is built without CONFIG_FEATURE_MOUNT_LABEL so LABEL= is
 # not an option either. The kernel already mounts root read-only via root= on
 # the cmdline, nothing remounts it, and no fsck runs at boot.
 /dev/mmcblk0p1     /boot         vfat     ro,defaults                      0      2
-/dev/mmcblk0p4     /data         ext4     rw,defaults,noatime,commit=60    0      2
 devpts             /dev/pts      devpts   defaults,gid=5,mode=620          0      0
 # JACK needs /dev/shm for its server sockets and shared memory. Without it
 # jackd dies at startup with "cannot stat() /dev/shm" / "cannot create server

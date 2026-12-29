@@ -1,7 +1,12 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * GPIO access for the pad's LED-driver reset line (GPIO 27).
  *
- * This replaces jacklp1's bcmhw.c, which maps four peripheral windows and
+ * This replaces pusalp1's bcmhw.c, which maps four peripheral windows and
  * detects the Pi model at runtime. We need one register page on one board, so
  * this maps the GPIO block and stops there.
  *
@@ -27,7 +32,7 @@
 #include "bcmhw.h"
 
 /*
- * BCM2711 (Pi 4) peripheral base. jacklp1 keeps a table indexed by Pi model
+ * BCM2711 (Pi 4) peripheral base. pusalp1 keeps a table indexed by Pi model
  * because the same binary runs on Zero/3/4/5; this image is built for one
  * board, so the constant is the honest thing to write. If this ever has to run
  * on other Pi hardware, that table is the thing to bring across, not a guess.
@@ -94,7 +99,7 @@ void bcmhw_gpio_select(int gpio, int function)
 void bcmhw_gpio_set(int gpio, int on)
 {
     /*
-     * Only bank 0 (GPIO 0-31) is handled, matching jacklp1. GPIO 27 is the only
+     * Only bank 0 (GPIO 0-31) is handled, matching pusalp1. GPIO 27 is the only
      * caller and the pad hardware has no pins above 31.
      */
     if (gpio < 0 || gpio > 31)

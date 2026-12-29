@@ -1,0 +1,321 @@
+@prefix atom:  <http://lv2plug.in/ns/ext/atom#> .
+@prefix doap:  <http://usefulinc.com/ns/doap#> .
+@prefix foaf:  <http://xmlns.com/foaf/0.1/> .
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix midi:  <http://lv2plug.in/ns/ext/midi#> .
+@prefix mod:   <http://moddevices.com/ns/mod#> .
+@prefix hmi:   <http://moddevices.com/ns/hmi#> .
+@prefix pg:    <http://lv2plug.in/ns/ext/port-groups#> .
+@prefix pprops: <http://lv2plug.in/ns/ext/port-props#> .
+@prefix rdf:   <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:  <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix urid:  <http://lv2plug.in/ns/ext/urid#> .
+
+<http://looperlative.com/plugins/lp1#in>
+	a pg:StereoGroup , pg:InputGroup ;
+	lv2:symbol "in" ;
+	lv2:name "Input" .
+
+<http://looperlative.com/plugins/lp1#out>
+	a pg:StereoGroup , pg:OutputGroup ;
+	lv2:symbol "out" ;
+	lv2:name "Output" .
+
+<http://looperlative.com/plugins/lp1#aux1>
+	a pg:StereoGroup , pg:OutputGroup ;
+	lv2:symbol "aux1" ;
+	lv2:name "Aux 1" .
+
+<http://looperlative.com/plugins/lp1#aux2>
+	a pg:StereoGroup , pg:OutputGroup ;
+	lv2:symbol "aux2" ;
+	lv2:name "Aux 2" .
+
+<http://looperlative.com/plugins/lp1>
+	a lv2:Plugin , lv2:UtilityPlugin ;
+
+	doap:name "Looperlative LP1" ;
+	doap:license <http://usefulinc.com/doap/licenses/proprietary> ;
+	doap:maintainer [
+		foaf:name "Looperlative Audio Products" ;
+		foaf:homepage <http://looperlative.com/>
+	] ;
+
+	# Substituted at bundle time by cross_lv2lp1.mk from VERSION_STR in
+	# include/version.h, so the plugin cannot report a version the binary
+	# disagrees with.  lv2_version.sh does the parse and documents the
+	# mapping.  This file is therefore NOT valid Turtle as it sits in the
+	# source tree -- only the staged copy under build/ is, and the makefile
+	# fails the build if a placeholder ever survives into it.
+	lv2:minorVersion 3 ;
+	lv2:microVersion 910 ;
+	rdfs:comment """Eight track audio looper.
+
+Only one instance is supported: the engine keeps its state in globals and
+binds fixed UDP and TCP ports for the LAN control interface, so a second
+instance would collide with the first and refuses to instantiate.
+
+Requires a 48 kHz sample rate.""" ;
+
+	mod:brand "Looperlative" ;
+	mod:label "LP1" ;
+
+	lv2:requiredFeature urid:map ;
+
+	# The HMI widget control feature is deliberately NOT required: without it
+	# the plugin still loads and simply does not drive any LEDs, which is what
+	# happens under lv2ls, jalv and any non-MOD host.
+	lv2:optionalFeature hmi:WidgetControl ;
+
+	# Load bearing.  mod-host only asks a plugin for its notification
+	# interface if the plugin advertises it here; without this line every
+	# addressing to a hardware actuator silently does nothing.
+	lv2:extensionData hmi:PluginNotification ;
+
+	# Deliberately not lv2:hardRTCapable.  run() takes a mutex, which is the
+	# price of a bounded handoff between the audio thread and the threads that
+	# mutate engine state.  See the comment in lv2lp1.c.
+
+	lv2:port [
+		a lv2:AudioPort , lv2:InputPort ;
+		lv2:index 0 ;
+		lv2:symbol "in_l" ;
+		lv2:name "In L" ;
+		lv2:designation pg:left ;
+		pg:group <http://looperlative.com/plugins/lp1#in> ;
+	] , [
+		a lv2:AudioPort , lv2:InputPort ;
+		lv2:index 1 ;
+		lv2:symbol "in_r" ;
+		lv2:name "In R" ;
+		lv2:designation pg:right ;
+		pg:group <http://looperlative.com/plugins/lp1#in> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 2 ;
+		lv2:symbol "out_l" ;
+		lv2:name "Out L" ;
+		lv2:designation pg:left ;
+		pg:group <http://looperlative.com/plugins/lp1#out> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 3 ;
+		lv2:symbol "out_r" ;
+		lv2:name "Out R" ;
+		lv2:designation pg:right ;
+		pg:group <http://looperlative.com/plugins/lp1#out> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 4 ;
+		lv2:symbol "aux1_l" ;
+		lv2:name "Aux 1 L" ;
+		lv2:designation pg:left ;
+		pg:group <http://looperlative.com/plugins/lp1#aux1> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 5 ;
+		lv2:symbol "aux1_r" ;
+		lv2:name "Aux 1 R" ;
+		lv2:designation pg:right ;
+		pg:group <http://looperlative.com/plugins/lp1#aux1> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 6 ;
+		lv2:symbol "aux2_l" ;
+		lv2:name "Aux 2 L" ;
+		lv2:designation pg:left ;
+		pg:group <http://looperlative.com/plugins/lp1#aux2> ;
+	] , [
+		a lv2:AudioPort , lv2:OutputPort ;
+		lv2:index 7 ;
+		lv2:symbol "aux2_r" ;
+		lv2:name "Aux 2 R" ;
+		lv2:designation pg:right ;
+		pg:group <http://looperlative.com/plugins/lp1#aux2> ;
+	] , [
+		a atom:AtomPort , lv2:InputPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:index 8 ;
+		lv2:symbol "midi_in" ;
+		lv2:name "MIDI In" ;
+	] , [
+		a atom:AtomPort , lv2:OutputPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:index 9 ;
+		lv2:symbol "midi_out" ;
+		lv2:name "MIDI Out" ;
+	] , [
+		a atom:AtomPort , lv2:InputPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:index 10 ;
+		lv2:symbol "midi_clk" ;
+		lv2:name "MIDI Clock In" ;
+		lv2:portProperty lv2:connectionOptional ;
+		mod:rawMIDIClockAccess true ;
+	] , [
+		# mod-host bypasses a plugin by copying its input to its output and
+		# never calling run() -- unless the plugin declares a port designated
+		# lv2:enabled.  A looper must keep running while bypassed, so this
+		# port exists to keep run() being called.
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 11 ;
+		lv2:symbol "enabled" ;
+		lv2:name "Enabled" ;
+		lv2:default 1 ;
+		lv2:minimum 0 ;
+		lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , lv2:integer , lv2:connectionOptional ;
+		lv2:designation lv2:enabled ;
+	] , [
+		# Grid controller feeds, kept off midi_out because they carry colour
+		# SysEx at around 100Hz.  Patch the controller's input to the matching
+		# port; its output goes to midi_in along with everything else.  The
+		# looper finds a controller by sending a MIDI device inquiry on every
+		# output port every ten seconds, so nothing is lit until the reply
+		# comes back on midi_in.
+		a atom:AtomPort , lv2:OutputPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:index 12 ;
+		lv2:symbol "midi_out_lp" ;
+		lv2:name "MIDI Out Launchpad" ;
+		lv2:portProperty lv2:connectionOptional ;
+	] , [
+		a atom:AtomPort , lv2:OutputPort ;
+		atom:bufferType atom:Sequence ;
+		atom:supports midi:MidiEvent ;
+		lv2:index 13 ;
+		lv2:symbol "midi_out_apc" ;
+		lv2:name "MIDI Out APC" ;
+		lv2:portProperty lv2:connectionOptional ;
+	] , [
+		# Per track state, monitored by the modgui to drive its simulated LEDs.
+		#
+		# The value is SPORT_TRACK_STATUS_* from include/loops.h, published
+		# unchanged by run() -- no remapping, so this stays true without anyone
+		# having to maintain a second copy of the table:
+		#
+		#   0 Empty        3 Recording      6 Bouncing
+		#   1 Playing      4 Overdubbing    7 Armed
+		#   2 Stopped      5 Replacing      8 Ending record
+		#
+		# Deliberately no lv2:scalePoint list.  Repeating a nine entry table on
+		# each of eight ports is the kind of duplication that silently drifts
+		# out of step with loops.h, and nothing reads the labels: the LEDs are
+		# driven by modgui/javascript.js, which switches on the number.
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 14 ;
+		lv2:symbol "track1_state" ;
+		lv2:name "Track 1 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 15 ;
+		lv2:symbol "track2_state" ;
+		lv2:name "Track 2 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 16 ;
+		lv2:symbol "track3_state" ;
+		lv2:name "Track 3 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 17 ;
+		lv2:symbol "track4_state" ;
+		lv2:name "Track 4 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 18 ;
+		lv2:symbol "track5_state" ;
+		lv2:name "Track 5 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 19 ;
+		lv2:symbol "track6_state" ;
+		lv2:name "Track 6 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 20 ;
+		lv2:symbol "track7_state" ;
+		lv2:name "Track 7 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:OutputPort ;
+		lv2:index 21 ;
+		lv2:symbol "track8_state" ;
+		lv2:name "Track 8 State" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 8 ;
+		lv2:portProperty lv2:integer , lv2:connectionOptional ;
+		] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 22 ;
+		lv2:symbol "track1_select" ;
+		lv2:name "Select Track 1" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 23 ;
+		lv2:symbol "track2_select" ;
+		lv2:name "Select Track 2" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 24 ;
+		lv2:symbol "track3_select" ;
+		lv2:name "Select Track 3" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 25 ;
+		lv2:symbol "track4_select" ;
+		lv2:name "Select Track 4" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 26 ;
+		lv2:symbol "track5_select" ;
+		lv2:name "Select Track 5" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 27 ;
+		lv2:symbol "track6_select" ;
+		lv2:name "Select Track 6" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 28 ;
+		lv2:symbol "track7_select" ;
+		lv2:name "Select Track 7" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] , [
+		a lv2:ControlPort , lv2:InputPort ;
+		lv2:index 29 ;
+		lv2:symbol "track8_select" ;
+		lv2:name "Select Track 8" ;
+		lv2:default 0 ; lv2:minimum 0 ; lv2:maximum 1 ;
+		lv2:portProperty lv2:toggled , pprops:trigger , lv2:connectionOptional ;
+	] .

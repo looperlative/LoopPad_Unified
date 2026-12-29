@@ -73,55 +73,83 @@ EOF
     echo "First boot initialization complete."
 fi
 
+# --- Run mode (pusa / jack) ---------------------------------------------------
+#
+# /boot/looppad-mode.txt is how to pick the mode without a shell: put the one
+# word on the card's FAT partition from a PC. It is moved into /data and
+# deleted from /boot, so it acts once. S06boardvariant, next, applies it (one
+# reboot when the audio overlay or kernel arguments have to change).
+# See /usr/bin/looppad-mode.
+if [ -f /boot/looppad-mode.txt ]; then
+    m=$(tr -d ' \t\r\n' < /boot/looppad-mode.txt | tr 'A-Z' 'a-z')
+    case "${m}" in
+        pusa|jack)
+            echo "${m}" > /data/config/looppad_mode
+            sync
+            echo "firstboot: run mode set to ${m} from /boot/looppad-mode.txt"
+            ;;
+        *)
+            echo "firstboot: ignoring /boot/looppad-mode.txt ('${m}' is not pusa or jack)"
+            ;;
+    esac
+    if mount -o remount,rw /boot 2>/dev/null; then
+        rm -f /boot/looppad-mode.txt
+        sync
+        mount -o remount,ro /boot 2>/dev/null || true
+    fi
+fi
+
+# --- pusalp1 working directory ---------------------------------------------------
+#
+# Factory contents for pusa mode, only when there is no /data/LP1 at all. A
+# card migrated from LoopPad_OS already has one - the owner's loops, config
+# and the .lp1.dat licence - and it must never be overwritten. Seeded in jack
+# mode too (a few MB), so switching modes later needs nothing else.
+if [ ! -d /data/LP1 ] && [ -d /usr/share/pusalp1/LP1 ]; then
+    cp -a /usr/share/pusalp1/LP1 /data/LP1.new && mv /data/LP1.new /data/LP1
+    echo "firstboot: seeded /data/LP1 with pusalp1 factory data"
+fi
+
 # --- AP passphrase ----------------------------------------------------------
 #
-# OUTSIDE the stamp block on purpose. A device initialised by an older image
-# already has the stamp and would never reach this, so it would keep the fixed
-# passphrase that used to ship in the source. This runs on every boot and does
-# nothing unless the passphrase is missing or still the placeholder.
+# The default is "looperlative", the passphrase pusalp1 has always used. It is
+# changed with the Looperlative SysEx (pusa mode) or by hand over ssh.
 #
-# Every device gets its own. The alternative - a fixed passphrase in a public
-# repo - means one published string opens the AP of every device anyone builds.
+# OUTSIDE the stamp block on purpose, so units initialised by an older image are
+# brought back to the default too. Runs on every boot; it only rewrites a
+# passphrase that nobody chose:
+#   CHANGEME      the placeholder an older image shipped
+#   looppad1234   an older default (pusalp1's startup cleanup reset it too)
+#   the random passphrase an older image generated, recognised by still matching
+#   the note it left in /boot/looppad-ap-password.txt. The note is deleted.
 AP_CONF="/data/config/hostapd.conf"
 AP_NOTE="/boot/looppad-ap-password.txt"
+AP_DEFAULT="looperlative"
 
-if [ ! -f "${AP_CONF}" ] || grep -q '^wpa_passphrase=CHANGEME' "${AP_CONF}" 2>/dev/null; then
-    [ -f "${AP_CONF}" ] || cp /etc/hostapd/hostapd.conf "${AP_CONF}" 2>/dev/null
+[ -f "${AP_CONF}" ] || cp /etc/hostapd/hostapd.conf "${AP_CONF}" 2>/dev/null
 
-    # busybox only: no openssl on this image. 16 chars from /dev/urandom is
-    # well inside hostapd's 8..63 limit and avoids the shell-quoting characters
-    # a passphrase in a config file would trip over.
-    AP_PASS=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16)
+if [ -f "${AP_CONF}" ]; then
+    cur=$(sed -n 's/^wpa_passphrase=//p' "${AP_CONF}" | head -n 1)
+    reset=0
 
-    if [ -n "${AP_PASS}" ]; then
-        sed -i "s|^wpa_passphrase=.*|wpa_passphrase=${AP_PASS}|" "${AP_CONF}"
-        chmod 600 "${AP_CONF}" 2>/dev/null || true
+    case "${cur}" in
+        CHANGEME|looppad1234) reset=1 ;;
+    esac
 
-        # Three ways to find it, because a headless owner has no console.
-        echo "=========================================================="
-        echo " WiFi AP passphrase generated for this device:"
-        echo "     SSID:       LoopPad"
-        echo "     passphrase: ${AP_PASS}"
-        echo " Also in ${AP_CONF} and ${AP_NOTE}"
-        echo "=========================================================="
-        logger -t firstboot "generated AP passphrase: ${AP_PASS}" 2>/dev/null || true
+    if [ -f "${AP_NOTE}" ]; then
+        noted=$(sed -n 's/^passphrase: *//p' "${AP_NOTE}" | tr -d '\r' | head -n 1)
+        [ -n "${noted}" ] && [ "${noted}" = "${cur}" ] && reset=1
 
-        # /boot is FAT and readable from any PC with the card in a reader - the
-        # only way in for someone with no monitor and no network yet.
         if mount -o remount,rw /boot 2>/dev/null; then
-            {
-                echo "LoopPad WiFi access point"
-                echo "SSID:       LoopPad"
-                echo "passphrase: ${AP_PASS}"
-                echo
-                echo "Generated on first boot, unique to this device."
-                echo "Change it in /data/config/hostapd.conf on the device."
-            } > "${AP_NOTE}" 2>/dev/null || true
+            rm -f "${AP_NOTE}"
             sync
             mount -o remount,ro /boot 2>/dev/null || true
         fi
-    else
-        echo "WARNING: could not generate an AP passphrase; AP mode will not start"
+    fi
+
+    if [ "${reset}" = 1 ]; then
+        sed -i "s|^wpa_passphrase=.*|wpa_passphrase=${AP_DEFAULT}|" "${AP_CONF}"
+        echo "firstboot: AP passphrase set to the default"
     fi
 fi
 

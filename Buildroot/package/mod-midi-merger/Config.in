@@ -1,0 +1,30 @@
+config BR2_PACKAGE_MOD_MIDI_MERGER
+	bool "mod-midi-merger"
+	depends on BR2_PACKAGE_JACK2
+	help
+	  The mod-midi-merger and mod-midi-broadcaster JACK internal
+	  clients, which merge every hardware MIDI input into one port
+	  and fan one port back out to every hardware MIDI output.
+
+	  These are what MOD calls aggregated MIDI: mod-ui shows a single
+	  "All MIDI In" and "All MIDI Out" instead of one port per device,
+	  and mod-host loads these two .so files by name when the mode is
+	  enabled. Without them that mode cannot work, which is why the
+	  image used to clamp it off.
+
+	  Aggregation is what makes a hotplugged controller usable with no
+	  UI: the merger connects itself to any MIDI capture port that
+	  appears, so a pedalboard wired to "All MIDI In" keeps working
+	  when the device set changes. Per-device routing does not - a
+	  pedalboard stores each device by name and silently drops the
+	  ones that are missing at load time.
+
+	  The Launchpad is unaffected: while padd owns it as a control
+	  surface it is never registered as a JACK port at all, so the
+	  merger cannot see it. See "Who owns the Launchpad" in
+	  Buildroot/README.md.
+
+	  https://github.com/moddevices/mod-midi-merger
+
+comment "mod-midi-merger needs jack2"
+	depends on !BR2_PACKAGE_JACK2

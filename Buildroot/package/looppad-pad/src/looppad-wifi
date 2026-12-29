@@ -1,0 +1,85 @@
+#!/bin/sh
+# looppad-wifi ap | boot-reset
+#
+# padd's network switching in jack mode. This does the same thing pusalp1 does
+# in pusa mode (pusalp1 handles them).
+#
+#   ap          Holding the pad's bank button for 3 s or more. WiFi becomes an
+#               access point (switch-network-mode ap) and eth0 becomes
+#               10.42.1.1/24 with its own DHCP server, so a laptop on a direct
+#               cable gets an address.
+#
+#   boot-reset  padd's first start in each boot. WiFi goes back to client mode
+#               and eth0 back to S11ethernet's DHCP client, so AP mode only
+#               lasts until the next reboot. padd marks the reset as done in
+#               /run, so restarting padd mid-session does not drop the AP.
+#
+# padd starts this detached and never waits for it: switch-network-mode can
+# take a couple of seconds. The lock keeps an AP request and the boot reset
+# from running at the same time.
+#
+# eth0 belongs to S11ethernet, so its DHCP client is stopped and restarted
+# through that script and never by calling dhcpcd directly.
+
+ETH="/etc/init.d/S11ethernet"
+ETH_IFACE=eth0
+ETH_IP="10.42.1.1/24"
+ETH_DHCP_RANGE="10.42.1.10,10.42.1.50,255.255.255.0,12h"
+ETH_DNSMASQ_PID="/run/dnsmasq-eth0.pid"
+LOCK="/run/looppad-wifi.lock"
+
+stop_eth_dnsmasq() {
+    if [ -f "${ETH_DNSMASQ_PID}" ]; then
+        kill "$(cat "${ETH_DNSMASQ_PID}")" 2>/dev/null || true
+        rm -f "${ETH_DNSMASQ_PID}"
+    fi
+}
+
+exec 9>"${LOCK}"
+flock 9
+
+case "$1" in
+    ap)
+        echo "looppad-wifi: switching to AP mode"
+        switch-network-mode ap
+
+        # Static address and DHCP server on eth0, for a direct cable.
+        "${ETH}" stop >/dev/null 2>&1 || true
+        stop_eth_dnsmasq
+        ip addr flush dev "${ETH_IFACE}"
+        ip addr add "${ETH_IP}" dev "${ETH_IFACE}"
+        ip link set "${ETH_IFACE}" up
+
+        mkdir -p /var/lib/misc
+        dnsmasq \
+            --port=0 \
+            --interface="${ETH_IFACE}" \
+            --bind-interfaces \
+            --dhcp-range="${ETH_DHCP_RANGE}" \
+            --pid-file="${ETH_DNSMASQ_PID}"
+        ;;
+
+    boot-reset)
+        # Only undo what is actually there. pusalp1 restarts wpa_supplicant
+        # and eth0 unconditionally; here that would drop a working client
+        # connection and the eth0 lease on every boot for nothing.
+        if [ "$(cat /data/config/network_mode 2>/dev/null)" = ap ] ||
+           pidof hostapd >/dev/null 2>&1; then
+            echo "looppad-wifi: boot reset to WiFi client mode"
+            switch-network-mode client quiet
+        fi
+
+        if [ -f "${ETH_DNSMASQ_PID}" ] ||
+           ip addr show dev "${ETH_IFACE}" 2>/dev/null | grep -q "inet ${ETH_IP%/*}/"; then
+            echo "looppad-wifi: boot reset of ${ETH_IFACE} to DHCP"
+            stop_eth_dnsmasq
+            ip addr flush dev "${ETH_IFACE}"
+            "${ETH}" restart >/dev/null 2>&1 || true
+        fi
+        ;;
+
+    *)
+        echo "Usage: looppad-wifi ap|boot-reset" >&2
+        exit 2
+        ;;
+esac

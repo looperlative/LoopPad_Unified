@@ -1,0 +1,359 @@
+#!/bin/sh
+# looppad-upgrade - upgrade this unified-OS LoopPad to the release on a USB
+# stick: the 64 -> 64 half of the upgrade stick. (On LoopPad_OS the same stick
+# does 32 -> 64, through rpi_lp1_9_99.bin and tools/legacy-upgrade/upgrade.sh;
+# this OS's pusalp1 ignores that file, and LoopPad_OS never runs this.)
+#
+#   looppad-upgrade DIR            upgrade from DIR (a stick's looppad-upgrade/),
+#                                  if it holds a different release
+#   looppad-upgrade --check DIR    only say whether it would, change nothing
+#   looppad-upgrade --failed       after a probation boot that did not commit
+#
+# Started by looppad-usbwatch (S71usbwatch) when a stick with looppad-upgrade/
+# goes in, in both modes.
+#
+# WHEN. Whenever the stick's release differs from the running one, newer or
+# older. The running release is /boot/slots/<slot>/release.txt (VERSION and
+# ROOTFS sha256, written by whichever stick installed it). A card without one -
+# flashed from an .img, or installed by a host script - is compared by the git
+# hash in /etc/os-release instead. A stick left in after the upgrade therefore
+# does nothing, and so does one whose release failed its probation here (see
+# STATE below) until it has been pulled out.
+#
+# HOW. A/B, never touching the running slot:
+#    1-4  verify the signed manifest and every file on the stick   (blue)
+#    5    checks; nothing written before they pass
+#    6    on a card migrated from LoopPad_OS whose slot A is still LoopPad_OS:
+#         drop /boot/legacy - from here on the fallback is this release, and the
+#         rollback stick no longer applies (as with upgrade-over-ssh.sh)
+#    7-9  rootfs into the other slot's partition                    (amber)
+#    10   read it back, sha256 against the manifest
+#    12   boot files into /boot/slots/<other>/, root= and panic=10 in cmdline
+#    13   /data/.looppad-upgrade-state = "<VERSION> <slot>"
+#    14   /boot/tryboot.txt = the new config.txt + os_prefix=slots/<other>/
+# then green, and "reboot 0 tryboot": the firmware reads tryboot.txt for that
+# ONE boot. looppad-commit (from S04migrate) makes it config.txt once the new
+# release has worked for 30 s - pusalp1 with its pads up in pusa mode, jackd,
+# mod-host and padd in jack mode. Any reset before that, a panic (panic=10), a
+# hang (the watchdog it arms) or giving up after 5 minutes, all boot the old
+# slot again from the untouched config.txt.
+#
+# STATE. Back on the old slot after a probation that did not commit, the state
+# file is still there: --failed shows red pad 16 while the stick is in, then
+# clears it, so the same stick is not retried in a loop; plugging it in again
+# retries.
+#
+# The firmware (start4.elf, fixup4.dat) in the boot root is not changed, as with
+# every A/B upgrade here: a bad one would take both slots with it.
+#
+# The pads show progress as for the 32 -> 64 upgrade (pads 6 and 11 are skipped
+# unless there is something to do). Log: /data/log/upgrade.log
+
+LPU=/usr/libexec/lpupgrade
+LOG=/data/log/upgrade.log
+STATE=/data/.looppad-upgrade-state
+WORK=/tmp/looppad-upgrade
+LEDD_PID=""
+APP_STOPPED=0
+
+log() {
+    echo "upgrade: $*"
+    mkdir -p /data/log 2>/dev/null
+    echo "$(cut -d' ' -f1 /proc/uptime)s $*" >> "${LOG}" 2>/dev/null
+    logger -t looppad-upgrade "$*" 2>/dev/null || true
+}
+
+led() { [ -n "${LEDD_PID}" ] && "${LPU}" led "$@" >/dev/null 2>&1; }
+
+. /usr/lib/looppad/stick.sh
+
+# The stick: the USB disk DIR is on (or, for --failed, the one with an upgrade
+# on it). Not "sda": see stick.sh.
+STICK_DISK=""
+usb_present() { disk_present "${STICK_DISK}"; }
+
+# manifest_value FILE KEY -> the rest of the line after "KEY "
+manifest_value() { sed -n "s/^$2 //p" "$1" | head -n1; }
+
+# --- The running system --------------------------------------------------------
+
+# Active slot, cross-checked against what the kernel booted. Prints "A" or "B",
+# or nothing if they disagree (then nothing may be written).
+active_slot() {
+    s=$(tr -d '[:space:]' < /boot/slot.txt 2>/dev/null)
+    case "${s}" in A|B) ;; *) return 1 ;; esac
+    root=$(sed -n 's/.*root=\(\/dev\/mmcblk0p[0-9]*\).*/\1/p' /proc/cmdline)
+    [ "$(looppad-parts slot "${s}")" = "${root}" ] || return 1
+    echo "${s}"
+}
+
+other_slot() { [ "$1" = A ] && echo B || echo A; }
+
+# "VERSION ROOTFS-SHA256" of the running release, from its record; empty
+# without one.
+installed_record() {
+    f="/boot/slots/$1/release.txt"
+    [ -f "${f}" ] || return 0
+    echo "$(manifest_value "${f}" VERSION) $(manifest_value "${f}" ROOTFS | cut -d' ' -f1)"
+}
+
+# 0 if the stick's release (VERSION, ROOTFS) is the running one.
+is_installed() {    # is_installed SLOT VERSION ROOTFS
+    rec=$(installed_record "$1")
+    if [ -n "${rec}" ]; then
+        [ "${rec}" = "$2 $3" ]
+        return
+    fi
+    # No record: same git commit as /etc/os-release, and not a dirty build.
+    osr=$(sed -n 's/^VERSION=-g\([0-9a-f]*\)$/\1/p' /etc/os-release 2>/dev/null)
+    hash=$(echo "$2" | sed -n 's/^[0-9]\{8\}-\([0-9a-f]\{7,\}\)$/\1/p')
+    [ -n "${osr}" ] && [ -n "${hash}" ] && [ "${osr}" = "${hash}" ]
+}
+
+# --- The pads ------------------------------------------------------------------
+
+# Whoever owns the pads now gives them up: pusalp1 in pusa mode, padd in jack.
+take_pads() {
+    if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+        /etc/init.d/S90pusalp1 stop >/dev/null 2>&1
+    else
+        /etc/init.d/S59padd stop >/dev/null 2>&1
+    fi
+    APP_STOPPED=1
+    "${LPU}" ledd &
+    LEDD_PID=$!
+    sleep 1
+}
+
+give_back_pads() {
+    [ -n "${LEDD_PID}" ] && kill -TERM "${LEDD_PID}" 2>/dev/null
+    LEDD_PID=""
+    sleep 1
+    [ "${APP_STOPPED}" = 1 ] || return 0
+    if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+        /etc/init.d/S90pusalp1 start >/dev/null 2>&1
+    else
+        # mod-ui holds padd's pty and does not reconnect to a new padd.
+        /etc/init.d/S59padd start >/dev/null 2>&1
+        /etc/init.d/S66modui restart >/dev/null 2>&1
+    fi
+    APP_STOPPED=0
+}
+
+# Red with pad N blinking until the stick is out, then back to normal on this
+# release, which was never touched. Undo what the failed step left behind.
+fail() {
+    n=$1; shift
+    log "FAILED at step ${n}: $*"
+    if mount -o remount,rw /boot 2>/dev/null; then
+        rm -rf "/boot/slots/${TARGET}.new" /boot/tryboot.txt.new
+        [ "${n}" -ge 13 ] && rm -f /boot/tryboot.txt
+        sync
+        mount -o remount,ro /boot 2>/dev/null
+    fi
+    [ "${n}" -ge 13 ] && rm -f "${STATE}"
+    led danger off
+    led fail "$((n - 1))"
+    while usb_present; do sleep 1; done
+    rm -rf "${WORK}"
+    give_back_pads
+    log "stick removed; running ${RUNNING_VERSION:-the installed release} as before"
+    exit 1
+}
+
+# --- The upgrade -----------------------------------------------------------------
+
+upgrade() {
+    DIR=$1
+    MANIFEST="${DIR}/manifest.txt"
+    [ -f "${MANIFEST}" ] || { log "no ${MANIFEST}"; exit 1; }
+    STICK_DISK=$(disk_of "${DIR}")
+    [ -x "${LPU}" ] || { log "no ${LPU} in this image"; exit 1; }
+
+    SLOT=$(active_slot) || { log "slot.txt does not match the booted root; not upgrading"; exit 1; }
+    TARGET=$(other_slot "${SLOT}")
+
+    # Decide on the manifest as it stands. It is not verified yet, but all it
+    # can do unverified is make us skip, and skipping changes nothing.
+    VERSION=$(manifest_value "${MANIFEST}" VERSION)
+    set -- $(manifest_value "${MANIFEST}" ROOTFS)
+    ROOTFS_SHA=$1 ROOTFS_BYTES=$2
+    RUNNING_VERSION=$(installed_record "${SLOT}" | cut -d' ' -f1)
+    [ -n "${RUNNING_VERSION}" ] || RUNNING_VERSION="git$(sed -n 's/^VERSION=//p' /etc/os-release)"
+    if is_installed "${SLOT}" "${VERSION}" "${ROOTFS_SHA}"; then
+        [ "${CHECK_ONLY}" = 1 ] && echo "installed: ${VERSION} is running (slot ${SLOT})"
+        exit 0
+    fi
+    if [ "${CHECK_ONLY}" = 1 ]; then
+        echo "would upgrade: ${RUNNING_VERSION} (slot ${SLOT}) -> ${VERSION} (slot ${TARGET})"
+        exit 0
+    fi
+
+    log "======== upgrade ${RUNNING_VERSION} (slot ${SLOT}) -> ${VERSION} (slot ${TARGET})"
+    take_pads
+
+    # --- 1-4: verify ----------------------------------------------------------
+    led step 0
+    rm -rf "${WORK}"
+    mkdir -p "${WORK}" || fail 1 "cannot create ${WORK}"
+    # The small files to /tmp first, so what is checked is what gets used.
+    for f in manifest.txt manifest.sig boot.tar; do
+        cp "${DIR}/${f}" "${WORK}/${f}" || fail 1 "cannot copy ${f} from the stick"
+    done
+    led step 1
+    "${LPU}" verify "${DIR}" >/dev/null 2>&1 \
+        || fail 2 "the stick's manifest or a file on it does not verify (unsigned, damaged or incomplete)"
+    cmp -s "${DIR}/manifest.txt" "${WORK}/manifest.txt" \
+        || fail 2 "the manifest changed while it was being read"
+    led step 2
+    want=$(sed -n 's/^FILE \([0-9a-f]*\) [0-9]* boot.tar$/\1/p' "${WORK}/manifest.txt")
+    [ -n "${want}" ] && [ "$(sha256sum "${WORK}/boot.tar" | cut -d' ' -f1)" = "${want}" ] \
+        || fail 3 "boot.tar does not match the manifest"
+    led step 3
+    log "verified"
+
+    # --- 5: checks; nothing written yet ---------------------------------------
+    led step 4
+    TARGET_DEV=$(looppad-parts slot "${TARGET}")
+    case "${TARGET_DEV}" in
+        /dev/mmcblk0p[234]) ;;
+        *) fail 5 "slot ${TARGET} is ${TARGET_DEV:-unknown}" ;;
+    esac
+    [ "$(looppad-parts slot "${SLOT}")" != "${TARGET_DEV}" ] || fail 5 "slot ${TARGET} is the running slot"
+    [ "${TARGET_DEV}" != "$(looppad-parts DATA)" ] || fail 5 "slot ${TARGET} is /data"
+    grep -q "^${TARGET_DEV} " /proc/mounts && fail 5 "${TARGET_DEV} is mounted"
+    size=$(( $(cat "/sys/class/block/${TARGET_DEV#/dev/}/size" 2>/dev/null || echo 0) * 512 ))
+    [ -n "${ROOTFS_BYTES}" ] && [ "${ROOTFS_BYTES}" -gt 0 ] && [ "${ROOTFS_BYTES}" -le "${size}" ] \
+        || fail 5 "the rootfs (${ROOTFS_BYTES} bytes) does not fit slot ${TARGET} (${size})"
+    [ -e /proc/device-tree/chosen/bootloader/tryboot ] \
+        || fail 5 "this bootloader has no tryboot: the new release could not be tried safely"
+    need_k=$(( $(wc -c < "${WORK}/boot.tar") / 1024 + 8192 ))
+    free_k=$(df -k /boot | awk 'NR==2 {print $4}')
+    old_k=$(du -sk "/boot/slots/${TARGET}" 2>/dev/null | cut -f1)
+    [ $(( ${free_k:-0} + ${old_k:-0} )) -ge "${need_k}" ] || fail 5 "boot partition too full"
+    log "checks passed: slot ${TARGET} = ${TARGET_DEV}"
+
+    led danger on
+    # --- 6: LoopPad_OS's last traces --------------------------------------------
+    if [ -d /boot/legacy ] && [ "${TARGET}" = A ]; then
+        led step 5
+        mount -o remount,rw /boot || fail 6 "cannot write the boot partition"
+        rm -rf /boot/legacy && sync || fail 6 "cannot remove /boot/legacy"
+        mount -o remount,ro /boot
+        log "slot A held LoopPad_OS: removed /boot/legacy, the fallback is now ${RUNNING_VERSION}"
+    fi
+
+    # --- 7-10: the rootfs --------------------------------------------------------
+    led step 6
+    got=$(zcat "${DIR}/rootfs.ext2.gz" | "${LPU}" write-at "${TARGET_DEV}" 0 "${ROOTFS_BYTES}" 6 8) \
+        || fail 7 "writing ${TARGET_DEV} failed (stick pulled?)"
+    [ "${got}" = "${ROOTFS_SHA} ${ROOTFS_BYTES}" ] \
+        || fail 9 "what was written is not the rootfs in the manifest (${got})"
+    led step 9
+    back=$("${LPU}" sha-at "${TARGET_DEV}" 0 "${ROOTFS_BYTES}") \
+        || fail 10 "cannot read ${TARGET_DEV} back"
+    [ "${back}" = "${ROOTFS_SHA} ${ROOTFS_BYTES}" ] \
+        || fail 10 "slot ${TARGET} reads back wrong (${back}): the card may be failing"
+    log "rootfs written to ${TARGET_DEV} and read back"
+    # The new release must be able to decide its own probation, or it would run
+    # uncommitted until the next power cycle quietly took the old one back. A
+    # release from before stick upgrades between releases cannot.
+    mkdir -p "${WORK}/new"
+    mount -t ext4 -o ro "${TARGET_DEV}" "${WORK}/new" 2>/dev/null \
+        || fail 10 "cannot mount the new rootfs on ${TARGET_DEV}"
+    ok=0
+    grep -q -- '--ab-finish' "${WORK}/new/usr/bin/looppad-commit" 2>/dev/null && ok=1
+    umount "${WORK}/new" 2>/dev/null
+    [ "${ok}" = 1 ] || fail 10 "${VERSION} predates stick upgrades between releases; install it with a card reader or upgrade-over-ssh.sh"
+
+    # --- 12: boot files ------------------------------------------------------------
+    led step 11
+    mount -o remount,rw /boot || fail 12 "cannot write the boot partition"
+    N="/boot/slots/${TARGET}.new"
+    rm -rf "${N}"
+    mkdir -p "${N}" && tar xf "${WORK}/boot.tar" -C "${N}" || fail 12 "unpacking the boot files failed"
+    for f in kernel8.img bcm2711-rpi-4-b.dtb cmdline.txt config.txt; do
+        [ -f "${N}/${f}" ] || fail 12 "boot.tar has no ${f}"
+    done
+    [ -d "${N}/overlays" ] || fail 12 "boot.tar has no overlays/"
+    # The firmware stays the boot root's; os_prefix does not reach it.
+    rm -f "${N}/start4.elf" "${N}/fixup4.dat"
+    # root= from this card's map. pusa mode's kernel arguments carried over, so
+    # S06boardvariant has nothing to change and no extra reboot follows. And
+    # panic=10: a kernel that panics on probation reboots - into the old slot.
+    sed -i -e "s|root=/dev/mmcblk0p[0-9]*|root=${TARGET_DEV}|" -e "s| panic=[0-9]*||g" "${N}/cmdline.txt"
+    if grep -q 'isolcpus=3' /proc/cmdline && ! grep -q 'isolcpus=3' "${N}/cmdline.txt"; then
+        sed -i '1s|[[:space:]]*$| isolcpus=3 nohz_full=3 rcu_nocbs=3|' "${N}/cmdline.txt"
+    fi
+    sed -i '1s|[[:space:]]*$| panic=10|' "${N}/cmdline.txt" || fail 12 "cannot write cmdline.txt"
+    {
+        echo "VERSION ${VERSION}"
+        echo "ROOTFS ${ROOTFS_SHA} ${ROOTFS_BYTES}"
+    } > "${N}/release.txt" || fail 12 "cannot write release.txt"
+    sync
+    rm -rf "/boot/slots/${TARGET}" && mv "${N}" "/boot/slots/${TARGET}" && sync \
+        || fail 12 "cannot install /boot/slots/${TARGET}"
+
+    # --- 13: /data -----------------------------------------------------------------
+    led step 12
+    echo "${VERSION} ${TARGET}" > "${STATE}.new" && sync && mv -f "${STATE}.new" "${STATE}" && sync \
+        || fail 13 "cannot write ${STATE}"
+
+    # --- 14: arm the switch ----------------------------------------------------------
+    led step 13
+    {
+        echo "# LoopPad ${VERSION}, booted from slots/${TARGET}/. Written by looppad-upgrade:"
+        echo "# the firmware reads this file for one boot (tryboot), and looppad-commit"
+        echo "# makes it config.txt once that boot has worked."
+        echo "[all]"
+        echo "os_prefix=slots/${TARGET}/"
+        cat "/boot/slots/${TARGET}/config.txt"
+    } > /boot/tryboot.txt.new && sync && mv -f /boot/tryboot.txt.new /boot/tryboot.txt && sync \
+        || fail 14 "cannot write tryboot.txt"
+    mount -o remount,ro /boot
+    led danger off
+    led success
+    log "staged; rebooting into ${VERSION} on probation (tryboot)"
+    sleep 3
+    "${LPU}" reboot-tryboot
+    # Not reached; if it is, a plain reboot keeps the old release.
+    sleep 10
+    reboot
+}
+
+# --- After a probation that did not commit -----------------------------------------
+
+failed() {
+    [ -f "${STATE}" ] || exit 0
+    looppad-parts tryboot && exit 0      # on probation now: looppad-commit's call
+    set -- $(cat "${STATE}")
+    log "${1:-?} did not commit on slot ${2:-?}; still running $(installed_record "$(active_slot)" | cut -d' ' -f1)"
+    if mount -o remount,rw /boot 2>/dev/null; then
+        rm -f /boot/tryboot.txt
+        sync
+        mount -o remount,ro /boot 2>/dev/null
+    fi
+    # Up to 30 s for USB to find a stick that was left in.
+    n=0
+    until STICK_DISK=$(find_stick_with looppad-upgrade/manifest.txt) || [ "${n}" -ge 15 ]; do
+        sleep 2
+        n=$((n + 1))
+    done
+    if usb_present; then
+        take_pads
+        led fail 15
+        while usb_present; do sleep 1; done
+        give_back_pads
+    fi
+    rm -f "${STATE}"
+    sync
+    log "cleared; the next stick is tried again"
+}
+
+CHECK_ONLY=0
+case "$1" in
+    --check)  CHECK_ONLY=1; upgrade "$2" ;;
+    --failed) failed ;;
+    -*|"")    echo "usage: looppad-upgrade [--check] DIR | --failed" >&2; exit 2 ;;
+    *)        upgrade "$1" ;;
+esac

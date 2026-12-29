@@ -1,4 +1,4 @@
-# Raspberry Pi 4 boot configuration for LoopPad_Jack (64-bit)
+# Raspberry Pi 4 boot configuration for the unified LoopPad OS (64-bit)
 
 [pi4]
 # 64-bit ARM kernel (Buildroot builds arm64 Image; post-image renames to kernel8.img)
@@ -19,9 +19,13 @@ dtparam=audio=off
 # No vc4-kms-v3d overlay: use the legacy framebuffer path.
 hdmi_blanking=0
 
-# Force turbo / performance mode from boot for RT audio
+# CPU clock.  The kernel only has the PERFORMANCE governor, so the CPU runs at
+# its maximum (1500 MHz) in jack mode.  arm_freq_min must stay below that: it
+# gives cpufreq a 1000 MHz step, which pusalp1 uses in pusa mode by writing
+# 1000000 to scaling_max_freq at startup.  With min == max that write is
+# clamped and pusa mode runs at 1500 MHz.
 force_turbo=0
-arm_freq_min=1500
+arm_freq_min=1000
 
 # Optionally: disable activity LED to reduce interrupt load
 # dtparam=act_led_trigger=none

@@ -1,0 +1,323 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Tue, 11 Aug 2026 17:20:00 -0700
+Subject: [PATCH] effects: gate the HMI integration on its own macro
+
+We need the LV2 HMI widget-control path so that a plugin can drive the LEDs on
+the control surface padd owns. Upstream compiles that path out unless
+__MOD_DEVICES__ is defined, and defining __MOD_DEVICES__ drags in two changes we
+do not want:
+
+  src/socket.c:174     binds the control socket to INADDR_LOOPBACK instead of
+                       INADDR_ANY. mod-ui is local so nothing breaks, but it
+                       ends remote `nc <device> 5555` debugging.
+  src/mod-semaphore.h  on GCC < 9.0 replaces POSIX sem_t with a 4-byte futex
+                       struct.
+
+The semaphore one is the dangerous half. sys_serial_shm_data_channel embeds a
+sem_t by value at offset 0 and sizes its ring as 8192 - sizeof(sem_t) - 8.
+mod-host and padd map the same /sys_msgs segment, so if the two disagree about
+sizeof(sem_t) they compute different head/tail offsets and the ring is silently
+corrupt from the first message -- no error, just wrong bytes. Leaving
+mod-semaphore.h keyed on __MOD_DEVICES__ (which we never define) means both
+sides get glibc's sem_t and agree by construction.
+
+So introduce MOD_HMI_BUILD, defined by either __MOD_DEVICES__ or our own
+MOD_HMI_ENABLED, and move only the HMI sites onto it. src/socket.c,
+src/mod-semaphore.h and src/mod-memset.h are deliberately untouched, as are the
+two PTHREAD_PRIO_INHERIT sites in effects.c, which are about MOD's RT tuning
+rather than the HMI.
+
+DO NOT "tidy" this by generalising the socket or semaphore guards later. The
+macro is narrow on purpose.
+
+Two blocks needed splitting rather than a straight guard swap:
+
+  - the include block: sys_host.h is HMI, dsp/gate_core.h is MOD-only DSP.
+  - the globals block: g_compressor_mode/g_compressor_release are set from the
+    HMI's inbound channel in HMIClientThread() and read nowhere else, so they
+    move with the HMI half. The noise-gate globals stay, and their
+    MOD_IO_PROCESSING_ENABLED guard is hoisted out of the surrounding
+    __MOD_DEVICES__ nest -- safe, because MOD_IO_PROCESSING_ENABLED is itself
+    defined only for _MOD_DEVICE_DUOX / _MOD_DEVICE_DWARF (effects.c:156).
+    Same hoist for the gate_init() call in effects_init().
+
+Verified: src/effects.c compiles warning-free under all four combinations of
+__MOD_DEVICES__ and MOD_HMI_ENABLED, so upstream builds are unaffected. With
+MOD_HMI_ENABLED the binary gains HMIClientThread, the seven HMIWidgets*
+callbacks, g_hmi_wc_feature and the /sys_msgs setup.
+
+Upstream-Status: Inappropriate [device-specific]
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -109,8 +109,27 @@
+ #endif
+ 
+ #include "mod-host.h"
+-#ifdef __MOD_DEVICES__
++/*
++ * MOD_HMI_BUILD gates the HMI widget-control integration: the
++ * LV2_HMI__WidgetControl feature, the LV2_HMI__PluginNotification
++ * addressing callbacks, and the /sys_msgs shared-memory channel that
++ * carries them to whichever daemon owns the control surface.
++ *
++ * Upstream ties all of that to __MOD_DEVICES__, which also switches the
++ * control socket to loopback-only (socket.c) and, on GCC < 9, swaps sem_t
++ * for a futex struct (mod-semaphore.h).  That second one changes the
++ * layout of the shared memory, so the daemon on the other side must agree
++ * exactly -- see the note in package/mod-host/mod-host.mk.  We want the
++ * HMI integration without either side effect, so it gets its own macro.
++ */
++#if defined(__MOD_DEVICES__) || defined(MOD_HMI_ENABLED)
++#define MOD_HMI_BUILD 1
++#endif
++
++#ifdef MOD_HMI_BUILD
+ #include "sys_host.h"
++#endif
++#ifdef __MOD_DEVICES__
+ #include "dsp/gate_core.h"
+ #endif
+ 
+@@ -256,7 +275,7 @@
+     URID_MAP_FEATURE,
+     URID_UNMAP_FEATURE,
+     OPTIONS_FEATURE,
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     HMI_WC_FEATURE,
+ #endif
+     LICENSE_FEATURE,
+@@ -300,7 +319,7 @@
+ ************************************************************************************************************************
+ */
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ typedef struct HMI_ADDRESSING_T hmi_addressing_t;
+ #endif
+ typedef struct PORT_T port_t;
+@@ -334,7 +353,7 @@
+     LilvScalePoints* scale_points;
+     cv_source_t* cv_source;
+     pthread_mutex_t cv_source_mutex;
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     hmi_addressing_t* hmi_addressing;
+ #endif
+ } port_t;
+@@ -420,7 +439,7 @@
+     const MOD_License_Interface *license_iface;
+     const LV2_Options_Interface *options_interface;
+     const LV2_State_Interface *state_iface;
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     const LV2_HMI_PluginNotification *hmi_notif;
+ #endif
+ 
+@@ -748,7 +767,7 @@
+ static Symap* g_symap;
+ static lilv_nodes_t g_lilv_nodes;
+ static urids_t g_urids;
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static LV2_HMI_WidgetControl g_hmi_wc;
+ #endif
+ static MOD_License_Feature g_license;
+@@ -765,7 +784,7 @@
+     { LV2_BUF_SIZE__fixedBlockLength, NULL },
+     { LV2_BUF_SIZE__boundedBlockLength, NULL }
+ };
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static LV2_Feature g_hmi_wc_feature = { LV2_HMI__WidgetControl, &g_hmi_wc };
+ #endif
+ static LV2_Feature g_license_feature = { MOD_LICENSE__feature, &g_license };
+@@ -787,7 +806,7 @@
+ static hylia_time_info_t g_hylia_timeinfo;
+ #endif
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ /* HMI integration */
+ static int g_hmi_shmfd;
+ static sys_serial_shm_data* g_hmi_data;
+@@ -795,16 +814,19 @@
+ static pthread_mutex_t g_hmi_mutex;
+ static hmi_addressing_t g_hmi_addressings[MAX_HMI_ADDRESSINGS];
+ 
+-/* internal processing */
++/* Set from the HMI inbound channel in HMIClientThread(), and read nowhere
++   else, so these live with the HMI integration rather than with the
++   MOD-only DSP below. */
+ static int g_compressor_mode = 0;
+ static int g_compressor_release = 100;
++#endif
++
+ #ifdef MOD_IO_PROCESSING_ENABLED
+ static int g_noisegate_channel = 0;
+ static int g_noisegate_decay = 10;
+ static int g_noisegate_threshold = -60;
+ static gate_t g_noisegate;
+ #endif
+-#endif
+ 
+ static const char* const g_bypass_port_symbol = BYPASS_PORT_SYMBOL;
+ static const char* const g_presets_port_symbol = PRESETS_PORT_SYMBOL;
+@@ -826,7 +848,7 @@
+ static void PortRegistration(jack_port_id_t port_id, int reg, void* data);
+ static void RunPostPonedEvents(int ignored_effect_id);
+ static void* PostPonedEventsThread(void* arg);
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static void* HMIClientThread(void* arg);
+ #endif
+ static int ProcessPlugin(jack_nframes_t nframes, void *arg);
+@@ -849,7 +871,7 @@
+ static void FreePluginString(void* handle, char *str);
+ static void ConnectToAllHardwareMIDIPorts(void);
+ static void ConnectToMIDIThroughPorts(void);
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static void HMIWidgetsSetLedWithBlink(LV2_HMI_WidgetControl_Handle handle,
+                                       LV2_HMI_Addressing addressing,
+                                       LV2_HMI_LED_Colour led_color,
+@@ -1638,7 +1660,7 @@
+     UNUSED_PARAM(arg);
+ }
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static void* HMIClientThread(void* arg)
+ {
+     sys_serial_shm_data_channel* const data = (sys_serial_shm_data_channel*)arg;
+@@ -2981,7 +3003,7 @@
+     features[URID_MAP_FEATURE]          = &g_urid_map_feature;
+     features[URID_UNMAP_FEATURE]        = &g_urid_unmap_feature;
+     features[OPTIONS_FEATURE]           = &g_options_feature;
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     features[HMI_WC_FEATURE]            = &g_hmi_wc_feature;
+ #endif
+     features[LICENSE_FEATURE]           = &g_license_feature;
+@@ -3245,7 +3267,7 @@
+     }
+ }
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+ static void HMIWidgetsSetLedWithBlink(LV2_HMI_WidgetControl_Handle handle,
+                                       LV2_HMI_Addressing addressing_ptr,
+                                       LV2_HMI_LED_Colour led_color,
+@@ -3947,7 +3969,7 @@
+     pthread_mutex_init(&g_rtsafe_mutex, &mutex_atts);
+     pthread_mutex_init(&g_raw_midi_port_mutex, &mutex_atts);
+     pthread_mutex_init(&g_midi_learning_mutex, &mutex_atts);
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     pthread_mutex_init(&g_hmi_mutex, &mutex_atts);
+ #endif
+ 
+@@ -4286,7 +4308,7 @@
+     g_options[7].type = 0;
+     g_options[7].value = NULL;
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     g_hmi_wc.size                    = sizeof(g_hmi_wc);
+     g_hmi_wc.set_led_with_blink      = HMIWidgetsSetLedWithBlink;
+     g_hmi_wc.set_led_with_brightness = HMIWidgetsSetLedWithBrightness;
+@@ -4315,10 +4337,11 @@
+     for (int i = 0; i < MAX_HMI_ADDRESSINGS; i++)
+         g_hmi_addressings[i].actuator_id = -1;
+ 
++#endif
++
+ #ifdef MOD_IO_PROCESSING_ENABLED
+     gate_init(&g_noisegate);
+ #endif
+-#endif
+ 
+     g_license.handle = NULL;
+     g_license.license = GetLicenseFile;
+@@ -4439,7 +4462,7 @@
+ 
+     effects_remove(REMOVE_ALL);
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     if (g_hmi_data != NULL)
+     {
+         sys_serial_shm_data* hmi_data = g_hmi_data;
+@@ -4513,7 +4536,7 @@
+     pthread_mutex_destroy(&g_rtsafe_mutex);
+     pthread_mutex_destroy(&g_raw_midi_port_mutex);
+     pthread_mutex_destroy(&g_midi_learning_mutex);
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     pthread_mutex_destroy(&g_hmi_mutex);
+ #endif
+ 
+@@ -4715,7 +4738,7 @@
+         }
+     }
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     if (lilv_plugin_has_extension_data(effect->lilv_plugin, g_lilv_nodes.hmi_interface))
+     {
+         effect->hmi_notif =
+@@ -5691,7 +5714,7 @@
+         }
+ #endif
+ 
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+         for (int i = 0; i < MAX_HMI_ADDRESSINGS; i++)
+             g_hmi_addressings[i].actuator_id = -1;
+ 
+@@ -5856,7 +5879,7 @@
+                 {
+                     if (effect->ports[i])
+                     {
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+                         if (effect->ports[i]->hmi_addressing != NULL)
+                         {
+                             if (g_hmi_data != NULL)
+@@ -7477,7 +7500,7 @@
+ int effects_hmi_map(int effect_id, const char *control_symbol, int hw_id, int page, int subpage,
+                     int caps, int flags, const char *label, float minimum, float maximum, int steps)
+ {
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     if (!InstanceExist(effect_id))
+         return ERR_INSTANCE_NON_EXISTS;
+     if (effect_id >= MAX_PLUGIN_INSTANCES)
+@@ -7569,7 +7592,7 @@
+ 
+ int effects_hmi_unmap(int effect_id, const char *control_symbol)
+ {
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+     if (!InstanceExist(effect_id))
+         return ERR_INSTANCE_NON_EXISTS;
+ 
+@@ -7740,7 +7763,7 @@
+         &g_urid_map_feature,
+         &g_urid_unmap_feature,
+         &g_options_feature,
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+         &g_hmi_wc_feature,
+ #endif
+         &g_license_feature,
+@@ -7833,7 +7856,7 @@
+         &g_urid_map_feature,
+         &g_urid_unmap_feature,
+         &g_options_feature,
+-#ifdef __MOD_DEVICES__
++#ifdef MOD_HMI_BUILD
+         &g_hmi_wc_feature,
+ #endif
+         &g_license_feature,

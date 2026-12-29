@@ -26,8 +26,14 @@ lv2chain -d                list each stage's control ports and values
 lv2chain -s S:sym=val      set a control port, repeatable
 lv2chain -v                print input/output levels once per second
 lv2chain -t                offline self-test: sine through the chain, no JACK
+lv2chain -p N              self-test length in periods (default 8)
 lv2chain -z                offline, silence in, every period (startup transients)
 ```
+
+**`-t` alone is 8 periods — 512 frames, about 10 ms — which is shorter than a
+single freeverb comb delay.** A 100%-wet reverb reads `peak 0.00000` at that
+length and looks like a dead plugin. `-p 400` (~0.5 s) is enough for anything in
+the image; MaFreeverb goes from `0.00000` to `0.00805` between the two.
 
 Controls are addressed by LV2 **symbol**, not display name, because the symbol
 is stable across versions. `-d` prints the symbols. Stage numbers are 1-based,
@@ -44,7 +50,11 @@ lv2chain -d -s 1:mix=0.3 http://moddevices.com/plugins/mda/Ambience
 ## Verified
 
 - Loads, instantiates and runs LV2 plugins via lilv; supplies a URID map, which
-  many plugins refuse to instantiate without.
+  many plugins refuse to instantiate without, and an `options#options` block
+  (min/max/nominal block length, sample rate). **Every DPF-based plugin lists
+  options as a *required* feature** — all thirteen DISTRHO bundles do — so
+  without it `lilv_plugin_instantiate` returns NULL and the only clue is
+  `Options feature missing, cannot continue!` on stderr from the plugin itself.
 - **Bit-exact** through a transparent plugin: `out == in` on every period.
 - Multi-stage chaining verified with 3 stages x 2 channels = 6 instances.
 - Mono plugins are duplicated one instance per channel.
@@ -57,8 +67,11 @@ lv2chain -d -s 1:mix=0.3 http://moddevices.com/plugins/mda/Ambience
   right. Correct for true stereo plugins, wrong for any plugin whose second
   audio input is a sidechain (swh `sc1`/`sc2`/`sc3`). Those are silently
   mismapped.
-- **Only N->N and mono 1->1 stages.** A 1-in/2-out plugin (swh `plate`, `gverb`)
-  is rejected at startup. Mono->stereo support is a straightforward addition.
+- **Only N->N and mono 1->1 stages.** A 1-in/2-out plugin (swh `plate`, `gverb`,
+  DPF `MaBitcrush`/`MaPitchshift`) is rejected at startup, as are 2-in/6-out
+  (`3BandSplitter`), 4-in/2-out (`AmplitudeImposer`) and the 0-in synths
+  (`Kars`, `Nekobi`). Six of the thirteen DPF bundles cannot be self-tested here
+  for this reason alone. Mono->stereo support is a straightforward addition.
 - **Atom/event ports are connected to NULL**, so MIDI-driven plugins do nothing.
 - **No latency compensation** for plugins declaring `lv2:reportsLatency`.
 - Controls are set once at startup; there is no runtime parameter control yet.

@@ -1,0 +1,258 @@
+Hide what does not apply to a LoopPad
+
+Upstream's pages carry controls for MOD's own hardware and online services.
+On a LoopPad they do nothing, or lead to a page that does not exist:
+
+- Control Chain: the icon in the bottom bar and the Device Updates tab. There is
+  no Control Chain port. The settings page also asked MOD's server for a device
+  list every time it was opened; it no longer does.
+- Settings: Bluetooth name, JACK Net Manager, MOD Labs plugins, controller screen
+  restart, plugin license keys, Reflash controller.
+- The CPU speed button of Developer Mode: the CPU speed is fixed on purpose.
+- "See online" and "See it in action" in the pedal information window.
+
+Also hidden, by choice, because they do not work here and are not wanted for now:
+
+- File Manager: it opens a separate file server, which is not in the image.
+- "Browse Online Pedalboards": MOD's site.
+- "Start update mode": MOD's own update system. Use looppad-upgrade.
+- "Copy mono output": writes a flag file that nothing here reads.
+- The Dangerous tab (delete user data): it restarts services through systemctl,
+  which this system does not have.
+
+NOT TOUCHED: "Control Surfaces" in the Advanced settings (0003). It is LoopPad's
+own, despite the similar name, and decides whether the built-in pad and the
+Launchpad are used as control surfaces.
+
+Most elements stay in the pages, hidden, because upstream's scripts refer to them.
+The two links and the requests to MOD's server are removed.
+
+--- a/html/index.html
++++ b/html/index.html
+@@ -713,13 +713,13 @@
+         <div id="mod-plugins" class="icon selected" data-message="Constructor"></div>
+         <div id="mod-pedalboard" class="icon" data-message="Pedalboards Library"></div>
+         <div id="mod-bank" class="icon" data-message="Banks"></div>
+-        <div id="mod-file-manager" class="icon" data-message="File Manager"></div>
++        <div id="mod-file-manager" class="icon" data-message="File Manager" style="display:none"></div>
+         <div id="mod-cloud-plugins" class="icon" data-message="Plugin Store"></div>
+         <div id="mod-collection" class="icon" data-message="Pedal Collection"></div>
+         <div id="banks-saving">Auto saving banks...</div>
+         <div id="mod-update" class="status icon"></div>
+         <div id="mod-status" class="status icon mod-hidden"></div>
+-        <div id="mod-devices" class="status icon"></div>
++        <div id="mod-devices" class="status icon" style="display:none"></div>
+         <div id="mod-settings" class="status icon mod-settings" data-message="Go to settings screen"></div>
+         <div id="mod-ram" class="icon">
+             <div class="progress" id="ram-bar" style="width: 100%;">
+@@ -906,7 +906,7 @@
+                 <div class="form-group">
+                     <input id="searchPedalboard" class="form-control" maxlength="20" placeholder="Filter by keyword(s)" type="search" autocomplete="off" />
+                 </div>
+-                <a style="display:inline-block;float:right;color:#AAA;font-size:1.1em;margin-right:30px;"
++                <a style="display:none;float:right;color:#AAA;font-size:1.1em;margin-right:30px;"
+                    href="http://pedalboards.moddevices.com/" target="_blank">
+                     <img style="width: 1.2em; height: 1.2em; opacity: 0.6; vertical-align: middle;" src="img/icons/25/language.png" alt=""/>
+                     <span style="vertical-align: middle;">Browse Online Pedalboards</span>
+--- a/html/js/desktop.js
++++ b/html/js/desktop.js
+@@ -2168,8 +2168,9 @@
+     // buffer size button
+     $('#mod-buffersize').show()
+ 
+-    // CPU speed and temperature, not available on the Duo
+-    if (PLATFORM != "duo") {
++    // CPU speed and temperature: not on the LoopPad, whose CPU speed is fixed,
++    // and clicking this button is what changes it
++    if (PLATFORM != "duo" && PLATFORM != "looppad") {
+         $('#mod-cpu-stats').show()
+     }
+ 
+--- a/html/include/cloudplugin_info.html
++++ b/html/include/cloudplugin_info.html
+@@ -65,14 +65,6 @@
+                         </p>
+                     </header>
+                     <p>{{comment}}</p>
+-                    {{#pedalboard_href}}
+-                    <a target="_blank" href="{{pedalboard_href}}" class="btn btn-info online-button-href">
+-                        <span>See it in action</span>
+-                    </a>
+-                    {{/pedalboard_href}}
+-                    <a target="_blank" href="{{plugin_href}}" class="btn btn-info online-button-href">
+-                        <span>See online</span>
+-                    </a>
+                     {{#discussion_href}}
+                     <a target="_blank" href="{{discussion_href}}" class="btn btn-info online-button-href">
+                         <span>See discussion</span>
+--- a/html/settings.html
++++ b/html/settings.html
+@@ -865,34 +865,7 @@
+     // ----------------------------------------------------------------------------------------------------------------
+     // --- Device Updates
+ 
+-    var deviceUpdatesRespDev, deviceUpdatesRespVer
+-
+-    $.ajax({
+-        method: 'GET',
+-        url: CONTROLCHAIN_URL + '/devices',
+-        success: function (resp) {
+-            deviceUpdatesRespDev = resp
+-            refresh_device_updates(deviceUpdatesRespDev, deviceUpdatesRespVer)
+-        },
+-        error: function () {
+-            console.log("Error: failed to get devices information")
+-        },
+-        cache: false,
+-        dataType: 'json'
+-    })
+-
+-    $.ajax({
+-        method: 'GET',
+-        url: CONTROLCHAIN_URL + '/versions',
+-        success: function (resp) {
+-            deviceUpdatesRespVer = resp
+-            refresh_device_updates(deviceUpdatesRespDev, deviceUpdatesRespVer)
+-        },
+-        error: function () {
+-        },
+-        cache: false,
+-        dataType: 'json'
+-    })
++    // LoopPad has no Control Chain port: do not ask MOD's server about its devices.
+ 
+     // ----------------------------------------------------------------------------------------------------------------
+ 
+@@ -955,8 +928,8 @@
+         <div id="bank-list">
+             <div id="tab-basic" class="add-bank selected">Basic</div>
+             <div id="tab-advanced" class="add-bank">Advanced</div>
+-            <div id="tab-device-updates" class="add-bank disabled">Device Updates</div>
+-            <div id="tab-dangerous" class="add-bank">Dangerous</div>
++            <div id="tab-device-updates" class="add-bank disabled" style="display:none">Device Updates</div>
++            <div id="tab-dangerous" class="add-bank" style="display:none">Dangerous</div>
+             <a href="/" id="go-back"><span class="icon-return"></span>Go back</a>
+         </div>
+         <!-- END BANK|SETTINGS-LIST -->
+@@ -964,8 +937,8 @@
+         <!-- SETTINGS PAGE (BASIC) -->
+         <div class="settings-page" id="settings-page-basic">
+             <div class="settings-page-content">
+-                <h1>Personal</h1>
+-                <form class="form">
++                <h1 style="display:none">Personal</h1>
++                <form class="form" style="display:none">
+                     <label>
+                         <input type="checkbox" autocomplete="off" id="prefs-bluetooth-custom">
+                             Use custom Bluetooth device name: &nbsp;
+@@ -1002,7 +975,7 @@
+                     </label>
+                 </form>
+ 
+-                <h1>Reboot &amp; Update</h1>
++                <h1>Reboot</h1>
+                 <form class="form">
+                     <!--
+                     <p>
+@@ -1022,12 +995,12 @@
+                         <input type="button" id="button-action-reboot" value="Reboot MOD"></input>
+                     </label>
+                     <br/><br/>
+-                    <p>
++                    <p style="display:none">
+                         <b>Start the MOD's restore/update mode</b>, where you can manually update the MOD via
+                             USB Mass Storage mode.<br/>
+                         Note that all unsaved pedalboard changes will be lost.
+                     </p>
+-                    <label>
++                    <label style="display:none">
+                         <input type="button" id="button-action-restore" value="Start update mode"></input>
+                     </label>
+                 </form>
+@@ -1085,12 +1058,12 @@
+                         Note that changing this option requires a reboot for changes to take effect.
+                     </p>
+                     -->
+-                    <label>
++                    <label style="display:none">
+                         <input type="checkbox" autocomplete="off" id="prefs-audio-mono-copy">
+                             Copy mono output buffer to unused channel
+                         </input>
+                     </label>
+-                    <p>
++                    <p style="display:none">
+                         Automatically copy the audio data from an unconnected output to another.<br/>
+                         With this enabled, the 2 outputs will receive the same data if one of them is unconnected.<br/>
+                         Note that changing this option requires a reboot for changes to take effect.
+@@ -1122,8 +1095,8 @@
+                     </p>
+                 </form>
+ 
+-                <h1>Services</h1>
+-                <form class="form">
++                <h1 style="display:none">Services</h1>
++                <form class="form" style="display:none">
+                     <p>
+                         Note: Each additional service you enable consumes a small amount of CPU.<br/>
+                         Only enable services that you absolutely need.
+@@ -1150,12 +1123,12 @@
+                     <p>
+                         Show a few more options on the Web Interface, useful for developers.
+                     </p>
+-                    <label>
++                    <label style="display:none">
+                         <input type="checkbox" autocomplete="off" id="prefs-ui-labs-plugins">
+                             Show MOD Labs plugins in the store
+                         </input>
+                     </label>
+-                    <p>
++                    <p style="display:none">
+                         Show option to access "MOD Labs" plugins in the Plugin Store.<br/>
+                         Please note that MOD Labs plugins are community maintained, can be unstable and can cause crashes.
+                         If you share a pedalboard containing MOD Labs plugins, it will only be available to users that explicitly accept pedalboards using MOD Labs plugins.
+@@ -1163,8 +1136,8 @@
+                     </p>
+                 </form>
+ 
+-                <h1>Workarounds</h1>
+-                <form class="form">
++                <h1 style="display:none">Workarounds</h1>
++                <form class="form" style="display:none">
+                     <div id="workarounds-autorestart-hmi">
+                         <label>
+                             <input type="checkbox" autocomplete="off" id="prefs-workarounds-autorestart-hmi">
+@@ -1195,8 +1168,8 @@
+         <!-- SETTINGS PAGE (DANGEROUS) -->
+         <div class="settings-page mod-hidden" id="settings-page-dangerous">
+             <div class="settings-page-content">
+-                <h1>Cleanup</h1>
+-                <form class="form">
++                <h1 style="display:none">Cleanup</h1>
++                <form class="form" style="display:none">
+                     <p>
+                         <b>Delete selected user data from the device.</b><br />
+                         This will PERMANENTLY DELETE the selected USER DATA. This action is IRREVERSIBLE.
+@@ -1210,10 +1183,10 @@
+                         <input type="checkbox" autocomplete="off" id="prefs-delete-hmi-settings"> Clear device settings</input>
+                     </label>
+                     <br id="prefs-delete-hmi-settings_br"/>
+-                    <label>
++                    <label style="display:none">
+                         <input type="checkbox" autocomplete="off" id="prefs-delete-license-keys"> Clear plugin license keys</input>
+                     </label>
+-                    <br/>
++                    <br style="display:none"/>
+                     <label>
+                         <input type="checkbox" autocomplete="off" id="prefs-delete-banks"> Delete all Banks</input>
+                     </label>
+@@ -1238,8 +1211,8 @@
+                     <input type="submit" id="form-action-delete" style="display: none;"></input>
+                 </form>
+ 
+-                <h1>Reflash controller</h1>
+-                <form class="form">
++                <h1 style="display:none">Reflash controller</h1>
++                <form class="form" style="display:none">
+                     <p>
+                         <b>Reinstall the firmware for the controller board.</b><br/>
+                         This option is here for support reasons; If the power to your device was cut while installing the controller firmware,

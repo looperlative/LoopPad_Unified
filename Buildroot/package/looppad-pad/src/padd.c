@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * padd -- the LP1's control surfaces, presented to mod-ui as its HMI.
  *
  * Two surfaces, one daemon:
@@ -75,14 +80,19 @@
 #include <math.h>
 #include <sched.h>
 #include <stdint.h>
+#include <time.h>
+#include <dirent.h>
 #include <sys/inotify.h>
 #include <sys/timerfd.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 
 #include "pad_led.h"
 #include "hmi_link.h"
 #include "lp_midi.h"
 #include "launchpad.h"
+#include "sysmsg.h"
+#include "lp1_shm.h"
 
 #define HMI_PORT		"/dev/ttyHMI0"
 
@@ -98,10 +108,26 @@
 #define ROTATION_FILE		CONFIG_DIR "/pad_rotation"
 #define PAD_ENABLE_FILE		CONFIG_DIR "/pad_enabled"
 #define LP_ENABLE_FILE		CONFIG_DIR "/launchpad_enabled"
+#define BANK_FILE		CONFIG_DIR "/pad_bank"
+#define TRACE_BUTTONS_FILE	CONFIG_DIR "/trace_buttons"
 #define DESCRIPTOR_FILE		CONFIG_DIR "/mod-hardware-descriptor.json"
 #ifndef RESTART_HELPER
 #define RESTART_HELPER		"/usr/bin/looppad-hmi-restart"
 #endif
+
+/*
+ * WiFi AP mode, the same as pusalp1 does it in pusa mode: hold the bank button
+ * for AP_HOLD_MS and release it. The network work is all in the helper script.
+ * The mark lives in /run (tmpfs) so the boot reset runs once per boot and not
+ * on every padd restart. See looppad-wifi.
+ */
+#ifndef WIFI_HELPER
+#define WIFI_HELPER		"/usr/bin/looppad-wifi"
+#endif
+#ifndef WIFI_RESET_MARK
+#define WIFI_RESET_MARK		"/run/looppad-wifi-reset"
+#endif
+#define AP_HOLD_MS		3000
 
 /*
  * Which board this is: "lp1" or "pisound", written by /etc/init.d/S06boardvariant
@@ -114,6 +140,15 @@
 
 #define SND_DIR			"/dev/snd"
 
+/*
+ * Read by jackd's ALSA MIDI bridge, written by write_midi_ignore(). Not under
+ * CONFIG_DIR: this is runtime state that must not survive a reboot, and /data
+ * is the one filesystem that does.
+ */
+#ifndef MIDI_IGNORE_FILE
+#define MIDI_IGNORE_FILE	"/run/looppad-midi-ignore"
+#endif
+
 #define PAD_NBUTTONS		16
 #define PAD_HW_BASE		0
 #define LP_HW_BASE		PAD_NBUTTONS
@@ -122,8 +157,35 @@
 /* Hotplug backstop, in case the /dev/snd watch misses something. */
 #define RESCAN_INTERVAL_SEC	2
 
+/* Half-period of a blinking LED. Matches the LP1's own Launchpad driver. */
+#define BLINK_INTERVAL_MS	250
+
+/*
+ * How often the LP1 plugin's LED segment is checked while that plugin owns the
+ * pad. Nothing signals us when its update counter moves, so this is the whole
+ * latency budget for everything it draws. 10 ms is what PADD-BANKS-PLAN.md
+ * specified and is comfortably shorter than the plugin's own 50 ms idle pass,
+ * so the pad shows a track state change within one of the plugin's frames.
+ * It costs nothing in the default bank, where the poll still blocks.
+ */
+#define LP1_LED_POLL_MS		10
+
+/*
+ * The snd-virmidi loopback that unaddressed button presses go out on, matched
+ * in /proc/asound/cards the same way the Launchpad is. S45sound loads the
+ * module; if it is absent nothing here fails, the presses simply go nowhere.
+ *
+ * The name must NOT contain "launchpad". padd writes that token into
+ * /run/looppad-midi-ignore to keep the real device out of the JACK graph, and
+ * the patched jackd bridge matches it as a substring of the ALSA sequencer
+ * client name -- so a virtual port named after the Launchpad would hide itself
+ * from the very graph it exists to reach.
+ */
+#define VMIDI_DEVICE_MATCH	"VirMIDI"
+
 /* Intensity levels understood by pad_led_set_color(): 0 off, 1 dim, 2 bright. */
 #define LED_OFF			0
+#define LED_DIM			1
 #define LED_BRIGHT		2
 
 /*
@@ -173,6 +235,16 @@ static char board_variant[16] = "lp1";
 static struct lp_midi lp;
 static int lp_dirty = 0;		/* LED state changed, not yet sent */
 
+/*
+ * Write end of the virtual MIDI port. Presses of buttons that no plugin has
+ * claimed go out here as ordinary notes, which is what lets one Launchpad be
+ * both a control surface and the LP1's grid: mod-ui owns the pads that are
+ * addressed, and everything else reaches the looper as MIDI.
+ *
+ * Write only, so it needs no poll slot and no parser -- padd never reads it.
+ */
+static int vmidi_fd = -1;
+
 /* Button events cross from the LED thread to the poll loop through here. */
 static int evpipe[2] = { -1, -1 };
 
@@ -182,7 +254,228 @@ static int wd_snd = -1;
 
 static int restart_pending = 0;
 
+/* hostapd is running: the bank LED blinks. Checked on the rescan timer. */
+static int wifi_ap_active = 0;
+
+/* The bank button acts on release, so a long hold can mean AP mode instead. */
+static int bank_btn_held = 0;
+static struct timespec bank_btn_press_time;
+
 static volatile sig_atomic_t running = 1;
+
+/* --------------------------------------------------------- bank support -- */
+
+/* Bank numbers and their LED colors (RGB 0-2: off, dim, bright)
+ * Must match bank_colors[] in lv2lp1.c */
+enum {
+    BANK_0_BLUE = 0,     /* 0: Blue - LP1 plugin */
+    BANK_1_YELLOW,       /* 1: Yellow - LP1 plugin */
+    BANK_2_MAGENTA,      /* 2: Magenta - mod-host (default) */
+    BANK_3_CYAN,         /* 3: Cyan - LP1 plugin */
+    BANK_4_ORANGE,       /* 4: Orange - LP1 plugin */
+    BANK_5_PEACH,        /* 5: Peach - LP1 plugin */
+    BANK_6_GREEN,        /* 6: Green - LP1 plugin */
+    BANK_7_RED,          /* 7: Red - LP1 plugin */
+    NUM_BANKS
+};
+
+static const struct {
+    uint8_t r, g, b;
+} bank_colors[NUM_BANKS] = {
+    [BANK_0_BLUE]    = { 0, 0, 2 },  /* Blue */
+    [BANK_1_YELLOW]  = { 2, 2, 0 },  /* Yellow */
+    [BANK_2_MAGENTA] = { 2, 0, 2 },  /* Magenta */
+    [BANK_3_CYAN]    = { 0, 2, 2 },  /* Cyan */
+    [BANK_4_ORANGE]  = { 2, 1, 0 },  /* Orange */
+    [BANK_5_PEACH]   = { 2, 1, 1 },  /* Peach */
+    [BANK_6_GREEN]   = { 0, 2, 0 },  /* Green */
+    [BANK_7_RED]     = { 2, 0, 0 },  /* Red */
+};
+
+static int active_bank = BANK_2_MAGENTA;  /* Default to mod-host bank */
+static int selecting_bank_mode = 0;       /* Flag: in bank selection mode */
+
+/* Bit per hw_id whose press was consumed by bank selection, so the release that
+ * pairs with it can be swallowed too. See drain_button_events(). */
+static unsigned int bank_press_consumed = 0;
+
+/* Shared memory for LP1 plugin communication */
+static int pad_events_shm_fd = -1;
+static struct lp1_pad_events_shm *pad_events_shm = NULL;
+static int pad_leds_shm_fd = -1;
+static struct lp1_pad_leds *pad_leds_shm = NULL;
+static uint32_t pad_leds_last_counter = 0;
+
+/* ------------------------------------------------- shared memory setup -- */
+
+/*
+ * Create and initialize shared memory segments for LP1 plugin communication.
+ * Called during startup. Failures are non-fatal - padd will run in mod-host-only
+ * mode without LP1 plugin support.
+ */
+static void init_lp1_shm(void)
+{
+    /* Clean up any stale shared memory segments from previous runs */
+    shm_unlink("/lp1_pad_events");
+    shm_unlink("/lp1_pad_leds");
+
+    /* Create pad events shared memory (padd → LP1 plugin) */
+    pad_events_shm_fd = shm_open("/lp1_pad_events",
+				  O_CREAT | O_RDWR | O_EXCL,
+				  0666);
+    if (pad_events_shm_fd < 0)
+    {
+	perror("padd: shm_open lp1_pad_events");
+	goto skip_events;
+    }
+
+    if (ftruncate(pad_events_shm_fd, sizeof(struct lp1_pad_events_shm)) < 0)
+    {
+	perror("padd: ftruncate lp1_pad_events");
+	close(pad_events_shm_fd);
+	pad_events_shm_fd = -1;
+	shm_unlink("/lp1_pad_events");
+	goto skip_events;
+    }
+
+    pad_events_shm = mmap(NULL, sizeof(struct lp1_pad_events_shm),
+			  PROT_READ | PROT_WRITE, MAP_SHARED,
+			  pad_events_shm_fd, 0);
+    if (pad_events_shm == MAP_FAILED)
+    {
+	perror("padd: mmap lp1_pad_events");
+	close(pad_events_shm_fd);
+	pad_events_shm_fd = -1;
+	pad_events_shm = NULL;
+	shm_unlink("/lp1_pad_events");
+	goto skip_events;
+    }
+
+    /* Initialize the structure */
+    memset(pad_events_shm, 0, sizeof(*pad_events_shm));
+    pad_events_shm->magic = LP1_SHM_MAGIC;
+    pad_events_shm->version = LP1_SHM_VERSION;
+
+    /* Initialize mutex with PTHREAD_PROCESS_SHARED */
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
+    pthread_mutex_init(&pad_events_shm->mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+
+    printf("padd: LP1 pad events shared memory created\n");
+
+skip_events:
+    /* Create pad LEDs shared memory (LP1 plugin → padd) */
+    pad_leds_shm_fd = shm_open("/lp1_pad_leds",
+				O_CREAT | O_RDWR | O_EXCL,
+				0666);
+    if (pad_leds_shm_fd < 0)
+    {
+	perror("padd: shm_open lp1_pad_leds");
+	return;
+    }
+
+    if (ftruncate(pad_leds_shm_fd, sizeof(struct lp1_pad_leds)) < 0)
+    {
+	perror("padd: ftruncate lp1_pad_leds");
+	close(pad_leds_shm_fd);
+	pad_leds_shm_fd = -1;
+	shm_unlink("/lp1_pad_leds");
+	return;
+    }
+
+    pad_leds_shm = mmap(NULL, sizeof(struct lp1_pad_leds),
+			PROT_READ | PROT_WRITE, MAP_SHARED,
+			pad_leds_shm_fd, 0);
+    if (pad_leds_shm == MAP_FAILED)
+    {
+	perror("padd: mmap lp1_pad_leds");
+	close(pad_leds_shm_fd);
+	pad_leds_shm_fd = -1;
+	pad_leds_shm = NULL;
+	shm_unlink("/lp1_pad_leds");
+	return;
+    }
+
+    /* Initialize the structure */
+    memset(pad_leds_shm, 0, sizeof(*pad_leds_shm));
+    pad_leds_shm->magic = LP1_SHM_MAGIC;
+    pad_leds_shm->version = LP1_SHM_VERSION;
+
+    printf("padd: LP1 pad LEDs shared memory created\n");
+}
+
+/*
+ * Write a pad button scancode to the LP1 plugin shared memory queue.
+ * Called when a button event occurs in a non-mod-host bank.
+ */
+static void send_pad_scancode(int pad_position, int pressed)
+{
+    if (pad_events_shm == NULL)
+	return;  /* Shared memory not available */
+
+    if (pad_position < 0 || pad_position > 14)
+	return;  /* Invalid position (15 is bank toggle, handled separately) */
+
+    /* Generate note number: pad_position + active_bank × 16 */
+    int note_number = pad_position + active_bank * 16;
+
+    /* Create scancode with pressed/released prefix */
+    uint32_t scancode = (pressed ? LPPAD_SCANCODE_PRESSED : LPPAD_SCANCODE_RELEASED)
+			| (note_number & 0x7F);
+
+    /* Write to ring buffer under mutex */
+    pthread_mutex_lock(&pad_events_shm->mutex);
+
+    uint32_t next_head = (pad_events_shm->head + 1) % LP1_PAD_EVENTS_QUEUE_SIZE;
+
+    /* Check for overflow - if queue is full, drop oldest entry */
+    if (next_head == pad_events_shm->tail)
+    {
+	/* Queue full: advance tail to drop oldest */
+	pad_events_shm->tail = (pad_events_shm->tail + 1) % LP1_PAD_EVENTS_QUEUE_SIZE;
+    }
+
+    /* Write scancode and advance head */
+    pad_events_shm->scancodes[pad_events_shm->head] = scancode;
+    pad_events_shm->head = next_head;
+
+    pthread_mutex_unlock(&pad_events_shm->mutex);
+}
+
+/*
+ * Clean up shared memory segments during shutdown.
+ */
+static void cleanup_lp1_shm(void)
+{
+    if (pad_events_shm != NULL)
+    {
+	pthread_mutex_destroy(&pad_events_shm->mutex);
+	munmap(pad_events_shm, sizeof(*pad_events_shm));
+	pad_events_shm = NULL;
+    }
+    if (pad_events_shm_fd >= 0)
+    {
+	close(pad_events_shm_fd);
+	shm_unlink("/lp1_pad_events");
+	pad_events_shm_fd = -1;
+    }
+
+    if (pad_leds_shm != NULL)
+    {
+	munmap(pad_leds_shm, sizeof(*pad_leds_shm));
+	pad_leds_shm = NULL;
+    }
+    if (pad_leds_shm_fd >= 0)
+    {
+	close(pad_leds_shm_fd);
+	shm_unlink("/lp1_pad_leds");
+	pad_leds_shm_fd = -1;
+    }
+}
+
+/* ---------------------------------------------------------------- config -- */
 
 static void on_signal(int sig)
 {
@@ -225,6 +518,42 @@ static int read_flag(const char *path, int dflt)
 }
 
 /*
+ * Read the active bank from config file, defaulting to BANK_2_MAGENTA
+ * (mod-host) if the file doesn't exist.
+ */
+static int read_bank(void)
+{
+    FILE *f = fopen(BANK_FILE, "r");
+    if (f == NULL)
+	return BANK_2_MAGENTA;
+
+    int bank = BANK_2_MAGENTA;
+    int got = fscanf(f, "%d", &bank);
+    fclose(f);
+
+    if (got != 1 || bank < 0 || bank >= NUM_BANKS)
+	return BANK_2_MAGENTA;
+
+    return bank;
+}
+
+/*
+ * Save the active bank to config file for persistence across reboots.
+ */
+static void write_bank(int bank)
+{
+    if (bank < 0 || bank >= NUM_BANKS)
+	return;
+
+    FILE *f = fopen(BANK_FILE, "w");
+    if (f == NULL)
+	return;
+
+    fprintf(f, "%d\n", bank);
+    fclose(f);
+}
+
+/*
  * Work out which board this is.
  *
  * S06boardvariant writes /run/looppad-variant early in boot, well before this
@@ -263,10 +592,24 @@ static void read_variant(void)
     pad_hw_supported = (strcasecmp(board_variant, "pisound") != 0);
 }
 
+/*
+ * Off unless /data/config/trace_buttons says otherwise. When a press does not
+ * reach the plugin there are three places it can die -- the Launchpad MIDI
+ * read, this process, or everything downstream of the pty -- and from the
+ * outside they are indistinguishable: the button simply does nothing. This
+ * logs both ends of padd's own path so the three can be told apart by counting.
+ *
+ * Deliberately not a compile-time flag. The failure is intermittent, so it has
+ * to be switchable on a box that is already misbehaving, without a rebuild.
+ */
+static int trace_buttons = 0;
+
 static void read_config(int *pad_on, int *lp_on)
 {
     *pad_on = read_flag(PAD_ENABLE_FILE, 1);
     *lp_on  = read_flag(LP_ENABLE_FILE, 1);
+    trace_buttons = read_flag(TRACE_BUTTONS_FILE, 0);
+    active_bank = read_bank();  /* Load persisted bank */
 }
 
 /* ------------------------------------------------------------ descriptor -- */
@@ -282,6 +625,13 @@ static void read_config(int *pad_on, int *lp_on)
  * the parsed list; only Control Chain actuators get rebuilt field by field), so
  * the patched buildDeviceTable() in hardware.js can read them straight out of
  * HARDWARE_PROFILE and lay each surface out as a grid instead of a 90-row list.
+ *
+ * "widgets": ["led"] is what lets a plugin colour one of these buttons. mod-ui
+ * turns that list into the caps bitmask it passes to mod-host's hmi_map, which
+ * reaches the plugin as LV2_HMI_AddressingInfo.caps; an empty list means caps
+ * is 0 and a well-behaved plugin does not try. The colour itself comes back
+ * over /sys_msgs rather than the pty -- see sysmsg.h for why there are two
+ * channels at all.
  */
 static void write_actuator(FILE *f, int hw_id, const char *name,
 			   const char *grid, int cols, const char *label,
@@ -296,7 +646,7 @@ static void write_actuator(FILE *f, int hw_id, const char *name,
 	    "      \"steps\": [],\n"
 	    "      \"max_assigns\": 1,\n"
 	    "      \"feedback\": true,\n"
-	    "      \"widgets\": [],\n"
+	    "      \"widgets\": [\"led\"],\n"
 	    "      \"looppad_grid\": \"%s\",\n"
 	    "      \"looppad_cols\": %d,\n"
 	    "      \"looppad_label\": \"%s\"\n"
@@ -401,6 +751,70 @@ static int write_descriptor(int pad_on, int lp_on)
 }
 
 /*
+ * Tell jackd which MIDI devices it must not touch.
+ *
+ * The Launchpad has two mutually exclusive jobs. As a control surface it is ours:
+ * we hold its rawmidi device open and drive the grid over it, and it must not
+ * also turn up in the pedalboard as an instrument input. Switched off as a
+ * control surface, it is an ordinary USB MIDI device and should behave like one.
+ *
+ * Exclusive rawmidi access does not decide this by itself -- whoever opens the
+ * device first wins, and if jackd's ALSA MIDI bridge wins, our open fails with
+ * EBUSY and the grid quietly stops working. S59padd runs before S60jackd so we
+ * win at boot, but a Launchpad plugged in later is a race. Stating the exclusion
+ * in a file settles it in one direction, every time. The patched bridge reads
+ * this file before it registers a port; see board/looppad_jack/patches/jack2.
+ *
+ * Always written, including empty, so the file's contents are the whole story
+ * and a stale one from a previous boot is never mistaken for current policy.
+ */
+static void write_midi_ignore(int lp_on)
+{
+    char tmp[sizeof(MIDI_IGNORE_FILE) + 8];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", MIDI_IGNORE_FILE);
+
+    FILE *f = fopen(tmp, "w");
+
+    if (f == NULL)
+    {
+	/*
+	 * Not fatal. Losing this only costs us the guarantee: the rawmidi open
+	 * still excludes one side or the other, it just depends on who got
+	 * there first.
+	 */
+	fprintf(stderr, "padd: %s: %s -- the Launchpad may also appear as a "
+			"JACK MIDI device\n",
+		tmp, strerror(errno));
+	return;
+    }
+
+    fprintf(f, "# Written by padd. MIDI devices the jackd ALSA seq bridge\n"
+	       "# must leave alone, one case-insensitive substring per line,\n"
+	       "# matched against the ALSA sequencer client name.\n");
+
+    if (lp_on)
+	fprintf(f, "%s\n", LP_DEVICE_MATCH);
+
+    if (fclose(f) != 0)
+    {
+	fprintf(stderr, "padd: %s: %s\n", tmp, strerror(errno));
+	unlink(tmp);
+	return;
+    }
+
+    if (rename(tmp, MIDI_IGNORE_FILE) != 0)
+    {
+	fprintf(stderr, "padd: rename %s: %s\n", MIDI_IGNORE_FILE, strerror(errno));
+	unlink(tmp);
+	return;
+    }
+
+    printf("padd: wrote %s (launchpad %s)\n",
+	   MIDI_IGNORE_FILE, lp_on ? "reserved for the HMI" : "available as MIDI");
+    fflush(stdout);
+}
+
+/*
  * A surface was enabled or disabled. The actuator list has to change, which
  * only a mod-ui restart can pick up, and restarting mod-ui behind a running
  * padd leaves padd holding a dead pty (which it treats as fatal anyway). So
@@ -440,6 +854,110 @@ static void request_restart(void)
 	execl(RESTART_HELPER, RESTART_HELPER, (char *) NULL);
 	fprintf(stderr, "padd: exec %s: %s\n", RESTART_HELPER, strerror(errno));
 	_exit(127);
+    }
+}
+
+/* ------------------------------------------------------------------ WiFi -- */
+
+/*
+ * Run looppad-wifi detached, the same way as the restart helper: it can take
+ * seconds and padd never waits for it (SIGCHLD is ignored, so no zombie).
+ */
+static void spawn_wifi_helper(const char *arg)
+{
+    printf("padd: %s %s\n", WIFI_HELPER, arg);
+    fflush(stdout);
+
+    pid_t pid = fork();
+
+    if (pid < 0)
+    {
+	perror("padd: fork");
+	return;
+    }
+
+    if (pid == 0)
+    {
+	setsid();
+	signal(SIGCHLD, SIG_DFL);
+
+	execl(WIFI_HELPER, WIFI_HELPER, arg, (char *) NULL);
+	fprintf(stderr, "padd: exec %s: %s\n", WIFI_HELPER, strerror(errno));
+	_exit(127);
+    }
+}
+
+/*
+ * AP mode lasts until the next reboot: the first padd of each boot puts WiFi
+ * back into client mode. Later padd restarts (looppad-hmi-restart after a
+ * Control Surfaces change) find the mark and leave the AP alone.
+ */
+static void wifi_boot_reset(void)
+{
+    int fd = open(WIFI_RESET_MARK, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+
+    if (fd < 0)
+    {
+	if (errno != EEXIST)
+	    fprintf(stderr, "padd: %s: %s\n", WIFI_RESET_MARK, strerror(errno));
+	return;
+    }
+
+    close(fd);
+    spawn_wifi_helper("boot-reset");
+}
+
+/* Is hostapd running? A /proc scan rather than forking pgrep every tick. */
+static int hostapd_running(void)
+{
+    DIR *d = opendir("/proc");
+
+    if (d == NULL)
+	return 0;
+
+    struct dirent *de;
+    int found = 0;
+
+    while (!found && (de = readdir(d)) != NULL)
+    {
+	if (de->d_name[0] < '1' || de->d_name[0] > '9')
+	    continue;
+
+	char path[sizeof(de->d_name) + 16];
+	char comm[32];
+
+	snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+
+	int fd = open(path, O_RDONLY | O_CLOEXEC);
+
+	if (fd < 0)
+	    continue;
+
+	ssize_t n = read(fd, comm, sizeof(comm) - 1);
+
+	close(fd);
+
+	if (n > 0)
+	{
+	    comm[n] = '\0';
+	    found = (strcmp(comm, "hostapd\n") == 0);
+	}
+    }
+
+    closedir(d);
+    return found;
+}
+
+/* The bank LED picks up the change at the end of the loop pass. */
+static void wifi_ap_check(void)
+{
+    int ap = hostapd_running();
+
+    if (ap != wifi_ap_active)
+    {
+	wifi_ap_active = ap;
+	printf("padd: WiFi AP mode %s\n", ap ? "on" : "off");
+	fflush(stdout);
     }
 }
 
@@ -516,7 +1034,86 @@ static int binding_state(int hw_id)
     if (!b->addressed)
 	return 0;
 
+    /*
+     * A trigger has no off state. It is an action, not a switch: the port sits
+     * at its default and pulses to the maximum for one process callback, so
+     * asking binding_is_on() gives "off" for all but a millisecond of its life
+     * and the pad sits red as though the effect were bypassed. Report it as on,
+     * so an addressed trigger looks available rather than broken.
+     *
+     * A plugin that drives this pad itself through LV2_HMI__WidgetControl
+     * overrides the colour anyway; this is only the default for one that does
+     * not.
+     */
+    if (b->type & FLAG_CONTROL_TRIGGER)
+	return 1;
+
     return binding_is_on(b) ? 1 : 2;
+}
+
+/*
+ * What an actuator should be showing, as 8-bit RGB plus a blink flag.
+ *
+ * Two things can want a pad, and they are strictly ordered:
+ *
+ *   1. a plugin that has painted it through /sys_msgs        (hmi_led, below)
+ *   2. otherwise the binding policy above, green/red/dark    (binding_state)
+ *
+ * A plugin only ever gets a say about an actuator it is addressed to, because
+ * mod-host will not hand it an addressing handle otherwise, and it must stop
+ * having one the moment the addressing goes away -- hence led_clear_hmi().
+ *
+ * RGB rather than the palette because the LP1's own scheme encodes track
+ * selection as brightness on top of state-as-colour, and the palette cannot
+ * express that. pusalp1 does the same.
+ */
+struct led_rgb {
+    unsigned char r, g, b;
+    int		  blink;
+};
+
+/* 1 shows the colour, 0 shows dark. Flipped by blink_tick() every 250 ms. */
+static int blink_phase = 1;
+
+/* Valid only while .valid is set; cleared on unassign and on any rebinding. */
+static struct {
+    int			valid;
+    struct led_rgb	c;
+} hmi_led[NACTUATORS];
+
+static int led_desired(int hw_id, struct led_rgb *out)
+{
+    if (hmi_led[hw_id].valid)
+    {
+	*out = hmi_led[hw_id].c;
+	return 1;
+    }
+
+    switch (binding_state(hw_id))
+    {
+    case 1:
+	*out = (struct led_rgb) { 0, 255, 0, 0 };	/* on	     */
+	return 1;
+    case 2:
+	*out = (struct led_rgb) { 255, 0, 0, 0 };	/* bypassed  */
+	return 1;
+    default:
+	*out = (struct led_rgb) { 0, 0, 0, 0 };		/* unaddressed */
+	return 0;
+    }
+}
+
+/*
+ * The pad's channels are three levels, not 256. Quantise explicitly: a >> 7
+ * would map 255 to 1 and collapse the surface to lit/dark, losing exactly the
+ * brightness distinction the RGB path exists to carry.
+ */
+static int pad_intensity(unsigned char v)
+{
+    if (v >= 255)
+	return LED_BRIGHT;
+
+    return v ? LED_DIM : LED_OFF;
 }
 
 static void repaint(int hw_id)
@@ -524,7 +1121,13 @@ static void repaint(int hw_id)
     if (hw_id < 0 || hw_id >= NACTUATORS)
 	return;
 
-    int state = binding_state(hw_id);
+    /* Position 15 is reserved for bank indicator, never repaint it */
+    if (hw_id == 15)
+	return;
+
+    struct led_rgb c;
+
+    led_desired(hw_id, &c);
 
     if (hw_id < LP_HW_BASE)
     {
@@ -536,13 +1139,9 @@ static void repaint(int hw_id)
 	int col, row;
 	hw_id_to_colrow(hw_id, &col, &row);
 
-	switch (state)
-	{
-	case 1:  pad_led_set_color(col, row, LED_OFF, LED_BRIGHT, LED_OFF, 0); break;
-	case 2:  pad_led_set_color(col, row, LED_BRIGHT, LED_OFF, LED_OFF, 0); break;
-	default: pad_led_set_color(col, row, LED_OFF, LED_OFF, LED_OFF, 0); break;
-	}
-
+	pad_led_set_color(col, row,
+			  pad_intensity(c.r), pad_intensity(c.g), pad_intensity(c.b),
+			  c.blink);
 	return;
     }
 
@@ -551,19 +1150,142 @@ static void repaint(int hw_id)
      * whatever mod-ui said in the meantime is on screen the moment it comes
      * back -- launchpad_configure() invalidates the shadow, and the next flush
      * paints the lot.
+     *
+     * Blinking is ours, not the device's. The Mini MK3 has a Flashing lighting
+     * type, but it alternates between two PALETTE entries, so it cannot be
+     * combined with the RGB writes the LP1's colour scheme needs -- and asking
+     * it to alternate with LP_COLOR_OFF does not visibly flash in any case.
+     * Toggling here costs one timerfd and works the same for both paths. The
+     * LP1's own launchpad.c does the same thing for the same reason.
      */
-    unsigned char colour = (state == 1) ? LP_COLOR_GREEN
-			 : (state == 2) ? LP_COLOR_RED
-			 : LP_COLOR_OFF;
+    unsigned char r = c.r, g = c.g, b = c.b;
 
-    launchpad_set(hw_id - LP_HW_BASE, colour, 0);
+    if (c.blink && !blink_phase)
+	r = g = b = 0;
+
+    /* RGB natively: the MK3 takes it (lighting type 3) and the palette cannot
+     * carry brightness, which is half of what the LP1's scheme says. */
+    launchpad_set_rgb(hw_id - LP_HW_BASE, r, g, b);
     lp_dirty = 1;
+}
+
+/*
+ * Flip the blink phase and repaint whatever is blinking.
+ *
+ * Only the Launchpad participates: the 4x4 pad's own controller does the
+ * blinking in hardware from pad_led_set_color()'s last argument, so its pads
+ * are already handled and must not be repainted on the phase.
+ */
+static void blink_tick(void)
+{
+    blink_phase = !blink_phase;
+
+    for (int i = LP_HW_BASE; i < NACTUATORS; i++)
+    {
+	struct led_rgb c;
+
+	led_desired(i, &c);
+
+	if (c.blink)
+	    repaint(i);
+    }
 }
 
 static void repaint_all(void)
 {
     for (int i = 0; i < NACTUATORS; i++)
 	repaint(i);
+}
+
+/*
+ * Position 15, the bank button: the active bank's colour, blinking (in the pad
+ * controller) while WiFi is in AP mode. Callers check pad_present.
+ */
+static void paint_bank_led(void)
+{
+    pad_led_set_color(3, 3,
+		      bank_colors[active_bank].r,
+		      bank_colors[active_bank].g,
+		      bank_colors[active_bank].b,
+		      wifi_ap_active);
+}
+
+/*
+ * Poll LP1 plugin LED feedback via shared memory and update pad LEDs.
+ * Only active in non-mod-host banks when not in bank selection mode.
+ */
+static void poll_lp1_leds(void)
+{
+    if (!pad_present || pad_leds_shm == NULL)
+	return;
+
+    /* Don't override bank selection mode or mod-host bank */
+    if (selecting_bank_mode || active_bank == BANK_2_MAGENTA)
+	return;
+
+    /* Check if LED pattern has been updated by plugin */
+    if (pad_leds_shm->update_counter == pad_leds_last_counter)
+	return;  /* No change */
+
+    pad_leds_last_counter = pad_leds_shm->update_counter;
+
+    /* Update LEDs for positions 0-14 (position 15 is reserved for bank indicator) */
+    for (int i = 0; i < LP1_PAD_LEDS_COUNT; i++)
+    {
+	struct lp1_led_state *led = &pad_leds_shm->leds[i];
+	int col = i & 3;
+	int row = i / 4;
+
+	pad_led_set_color(col, row, led->red, led->green, led->blue, led->blink);
+    }
+
+    /* Always maintain position 15 as bank indicator when not in bank mode */
+    paint_bank_led();
+}
+
+/*
+ * Update bank-related LEDs on the pad:
+ * - Position 15: ALWAYS shows current bank color (when NOT in bank mode)
+ * - Positions 8-14 (rows 2-3): show all 8 bank colors when in bank selection mode
+ * - Layout matches pusalp1: right-to-left, bottom 2 rows
+ */
+static void update_bank_leds(void)
+{
+    if (!pad_present)
+	return;
+
+    if (selecting_bank_mode)
+    {
+	/* Show all 8 bank colors on bottom 2 rows (rows 2-3), right to left
+	 * Match pusalp1: iterate row then col, call with (row, col) */
+	int bank = 0;
+	for (int row = 3; row >= 2; row--)
+	{
+	    for (int col = 3; col >= 0; col--)
+	    {
+		pad_led_set_color(row, col,
+				  bank_colors[bank].r,
+				  bank_colors[bank].g,
+				  bank_colors[bank].b,
+				  0);  /* no blink */
+		bank++;
+	    }
+	}
+
+	/* Turn off top 2 rows when in bank mode */
+	for (int row = 0; row < 2; row++)
+	{
+	    for (int col = 0; col < 4; col++)
+	    {
+		pad_led_set_color(row, col, 0, 0, 0, 0);
+	    }
+	}
+    }
+    else
+    {
+	/* Position 15: show current bank color when not in bank mode */
+	paint_bank_led();
+    }
 }
 
 static void lp_flush(void)
@@ -578,10 +1300,79 @@ static void lp_flush(void)
 static void clear_all_bindings(void)
 {
     memset(bindings, 0, sizeof(bindings));
+
+    /* An HMI override outlives its addressing otherwise, and the pad would keep
+     * showing a colour for a plugin that is no longer bound to it. */
+    memset(hmi_led, 0, sizeof(hmi_led));
+
     repaint_all();
 }
 
 /* --------------------------------------------------------------- buttons -- */
+
+/* Defined below, with the rest of the virtual MIDI port. */
+static void proxy_send_note(int index, int pressed);
+
+/* How often at most to complain that the HMI link is eating presses. */
+#define HMI_DROP_LOG_SECS	10
+
+/*
+ * A press only counts if the frame actually left. hmi_link_send() drops it and
+ * returns -1 when the pty backs up -- mod-ui not draining, or nobody holding
+ * the slave open -- and for addressing state that is the right call, because
+ * the next control_add resends it. A button press is not resent. It is a
+ * one-shot event, and a dropped one is a press the player made and the box
+ * ignored, with b->value already updated as though it had worked and nothing
+ * anywhere saying otherwise.
+ *
+ * Rate limited because the failure mode is a wedged pty: unthrottled this
+ * would put a line in the log for every press for as long as it stays wedged.
+ * Count them all, report at most once per HMI_DROP_LOG_SECS with the tally.
+ */
+static void send_control_value(int hw_id, float value)
+{
+    static unsigned long dropped;
+    static time_t last_report;
+
+    if (hmi_link_send(&hmi, "s %d %f", hw_id, value) == 0)
+    {
+	if (trace_buttons)
+	{
+	    /* The other end of padd's path. A press counted here but absent
+	     * from the plugin died downstream, in mod-ui or mod-host. */
+	    static unsigned long sent;
+
+	    char who[16];
+	    actuator_label(hw_id, who, sizeof(who));
+
+	    printf("padd: trace sent %s = %g (#%lu)\n", who, (double) value, ++sent);
+	    fflush(stdout);
+	}
+
+	return;
+    }
+
+    dropped++;
+
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+	return;
+
+    if (last_report != 0 && now.tv_sec - last_report < HMI_DROP_LOG_SECS)
+	return;
+
+    char who[16];
+    actuator_label(hw_id, who, sizeof(who));
+
+    fprintf(stderr,
+	    "padd: HMI link dropped a press (%s), %lu since start "
+	    "-- is mod-ui draining the pty?\n",
+	    who, dropped);
+    fflush(stderr);
+
+    last_report = now.tv_sec;
+}
 
 static void handle_button(int hw_id, int pressed)
 {
@@ -591,12 +1382,49 @@ static void handle_button(int hw_id, int pressed)
     struct binding *b = &bindings[hw_id];
 
     if (!b->addressed)
+    {
+	/*
+	 * Nothing has claimed this button, so it is not an actuator right now
+	 * -- it is just a key on a MIDI controller. Forward it and let whatever
+	 * is patched to the virtual port decide what it means.
+	 *
+	 * Launchpad only. The 4x4 pad has no note numbering of its own and
+	 * forwarding it here would collide with the grid.
+	 */
+	if (hw_id >= LP_HW_BASE)
+	    proxy_send_note(hw_id - LP_HW_BASE, pressed);
+
 	return;
+    }
 
     int momentary = (b->type & FLAG_CONTROL_MOMENTARY) != 0;
+    int trigger   = (b->type & FLAG_CONTROL_TRIGGER) != 0;
     float target;
 
-    if (momentary)
+    if (trigger)
+    {
+	/*
+	 * Trigger: every press is the same event, so always send the maximum
+	 * and never the minimum. mod-host does the same on its MIDI path
+	 * (effects.c, "now triggered, always maximum") and puts the port back
+	 * to its default itself, in the process callback right after the
+	 * plugin has run.
+	 *
+	 * This has to come before the latching branch, and it must not flip
+	 * against b->value. mod-host's reset is deliberately NOT echoed to us:
+	 * mod-ui suppresses it ("Careful not to actually send the change to
+	 * the host, it's not needed"), so our cache stays at the maximum after
+	 * the first press. Flipping against it would send the minimum on the
+	 * second press, mod-host would drop that as a request for the value it
+	 * already holds, and the press would vanish with no error anywhere --
+	 * every second press of a given button doing nothing.
+	 */
+	if (!pressed)
+	    return;
+
+	target = b->maximum;
+    }
+    else if (momentary)
     {
 	/*
 	 * Momentary: hold to act. FLAG_CONTROL_REVERSE swaps which end is the
@@ -621,11 +1449,20 @@ static void handle_button(int hw_id, int pressed)
      * Repaint immediately rather than waiting for mod-ui to echo the change
      * back. The pad is a physical switch and has to feel like one; if the write
      * is rejected, mod-ui's own control_set will correct us a moment later.
+     *
+     * A trigger is the exception: what we cache is the port's RESTING value,
+     * not the pulse we just sent. mod-host puts the port back to its default
+     * one process callback later and nobody tells us, so caching the maximum
+     * would leave binding_is_on() reading true for ever -- a pad lit from the
+     * first press until the addressing is removed. The minimum stands in for
+     * the default here, which control_add does not give us; for a trigger port
+     * the two are the same by construction, since a trigger rests at its
+     * default and fires to its maximum.
      */
-    b->value = target;
+    b->value = trigger ? b->minimum : target;
     repaint(hw_id);
 
-    hmi_link_send(&hmi, "s %d %f", hw_id, target);
+    send_control_value(hw_id, target);
 }
 
 /*
@@ -667,8 +1504,156 @@ static void drain_button_events(void)
 	    int col = (buf[i] >> 4) & 0x03;
 	    int row = (buf[i] >> 1) & 0x03;
 	    int pressed = buf[i] & 0x01;
+	    int hw_id = PAD_HW_BASE + colrow_to_hw_id(col, row);
 
-	    handle_button(PAD_HW_BASE + colrow_to_hw_id(col, row), pressed);
+	    /*
+	     * hw_id 15, the bank button. It acts on release, as in pusalp1, so
+	     * that a hold of AP_HOLD_MS or more can mean "WiFi AP mode" instead
+	     * of opening bank selection. A release with no press seen (the
+	     * button was held when padd started) does nothing.
+	     */
+	    if (hw_id == 15)
+	    {
+		if (pressed)
+		{
+		    clock_gettime(CLOCK_MONOTONIC, &bank_btn_press_time);
+		    bank_btn_held = 1;
+		    continue;
+		}
+
+		if (!bank_btn_held)
+		    continue;
+
+		bank_btn_held = 0;
+
+		struct timespec now;
+
+		clock_gettime(CLOCK_MONOTONIC, &now);
+
+		long held_ms = (now.tv_sec - bank_btn_press_time.tv_sec) * 1000L +
+		    (now.tv_nsec - bank_btn_press_time.tv_nsec) / 1000000L;
+
+		if (held_ms >= AP_HOLD_MS)
+		{
+		    spawn_wifi_helper("ap");
+		    continue;
+		}
+
+		if (selecting_bank_mode)
+		{
+		    /* In bank mode: position 15 selects bank 0 (Blue) */
+		    active_bank = BANK_0_BLUE;
+
+		    /* Exit bank mode: clear all LEDs and show selected bank */
+		    if (pad_present)
+		    {
+			for (int r = 0; r < 4; r++)
+			{
+			    for (int c = 0; c < 4; c++)
+			    {
+				pad_led_set_color(r, c, 0, 0, 0, 0);
+			    }
+			}
+			/* Show bank 0 color on position 15 */
+			paint_bank_led();
+		    }
+
+		    selecting_bank_mode = 0;
+		    write_bank(active_bank);
+		    printf("padd: bank changed to %d\n", active_bank);
+		}
+		else
+		{
+		    /* Not in bank mode: toggle bank selection mode */
+		    selecting_bank_mode = 1;
+		    /* LED update will show bank selection mode in poll loop */
+		}
+		continue;  /* Don't call handle_button for bank toggle */
+	    }
+
+	    /*
+	     * Bank selection eats the whole button, both edges.
+	     *
+	     * The press either picks a bank (8-14) or does nothing, but either
+	     * way the release that follows it must not be dispatched. By the
+	     * time it arrives selecting_bank_mode is already back to 0 and
+	     * active_bank may have changed, so it would go out against the new
+	     * bank as a release with no press to match -- to the plugin as a
+	     * scancode for a pad that was never pressed, or, if the new bank is
+	     * 2, to mod-host as a spurious release on whatever is addressed
+	     * there. That happened on every single bank change.
+	     *
+	     * pusalp1 has always done this; it is was_selecting_bank_mode in
+	     * lppad.c. The mask rather than a single flag so that several
+	     * buttons held at once each get their own release swallowed.
+	     */
+	    if (!pressed && (bank_press_consumed & (1u << hw_id)))
+	    {
+		bank_press_consumed &= ~(1u << hw_id);
+		continue;
+	    }
+
+	    if (selecting_bank_mode && pressed)
+		bank_press_consumed |= (1u << hw_id);
+
+	    /* If in bank selection mode, positions 8-14 (rows 2-3, cols 0-2) select banks
+	     * Formula from pusalp1: bank = (3 - col) * 4 + (3 - row) */
+	    if (selecting_bank_mode && pressed && hw_id >= 8 && hw_id <= 14)
+	    {
+		/* Convert hw_id to col,row */
+		int sel_col, sel_row;
+		hw_id_to_colrow(hw_id, &sel_col, &sel_row);
+
+		/* Calculate bank number: matches pusalp1 */
+		active_bank = (3 - sel_col) * 4 + (3 - sel_row);
+
+		selecting_bank_mode = 0;  /* Exit bank mode after selection */
+
+		/* Clear all LEDs first */
+		if (pad_present)
+		{
+		    for (int r = 0; r < 4; r++)
+		    {
+			for (int c = 0; c < 4; c++)
+			{
+			    pad_led_set_color(r, c, 0, 0, 0, 0);
+			}
+		    }
+		}
+
+		/* If switching to mod-host bank, restore addressing state */
+		if (active_bank == BANK_2_MAGENTA)
+		{
+		    repaint_all();  /* Show current HMI addressing state */
+		}
+		else if (pad_present)
+		{
+		    /* For LP1 plugin banks, just show bank color on position 15 */
+		    paint_bank_led();
+		}
+
+		write_bank(active_bank);  /* Persist bank choice */
+		printf("padd: bank changed to %d\n", active_bank);
+		continue;  /* Don't call handle_button */
+	    }
+
+	    /* Any other button pressed while picking a bank does nothing at all,
+	     * but it is still consumed rather than dispatched -- the top two
+	     * rows are dark in this mode, so a press there means nothing. */
+	    if (selecting_bank_mode && pressed)
+		continue;
+
+	    /* Route based on active bank */
+	    if (active_bank == BANK_2_MAGENTA)
+	    {
+		/* Bank 2 (Magenta) - route to mod-host via handle_button */
+		handle_button(hw_id, pressed);
+	    }
+	    else
+	    {
+		/* Banks 0-1, 3-7 - route to LP1 plugin via shared memory */
+		send_pad_scancode(hw_id, pressed);
+	    }
 	}
     }
 }
@@ -680,11 +1665,165 @@ static void lp_note_event(int note, int pressed, void *user)
 
     int index = launchpad_note_to_index(note);
 
+    if (trace_buttons)
+    {
+	/* The most upstream point we have: one line per decoded note, before
+	 * anything can filter it. If a press the player made is missing from
+	 * here, it never made it out of the Launchpad or the MIDI decoder. */
+	static unsigned long seen;
+
+	printf("padd: trace note %d %-4s (#%lu, index %d)\n",
+	       note, pressed ? "down" : "up", ++seen, index);
+	fflush(stdout);
+    }
+
     /* The top CC row and the right-hand scene column are not addressable. */
     if (index < 0)
 	return;
 
     handle_button(LP_HW_BASE + index, pressed);
+}
+
+/* ------------------------------------------------------- plugin-driven LEDs -- */
+
+/*
+ * A message from mod-host on the /sys_msgs channel, on the main thread out of
+ * sysmsg_drain(). This is the only way a plugin can say anything about one of
+ * our LEDs; mod-ui's own protocol carries values and nothing else.
+ *
+ * The first field of every LED payload is the assignment id, which IS the hw_id
+ * we published in the descriptor -- see the note in sysmsg.h. So the only
+ * validation needed is a range check.
+ */
+static void led_set_hmi(int hw_id, struct led_rgb c)
+{
+    if (hw_id < 0 || hw_id >= NACTUATORS)
+	return;
+
+    hmi_led[hw_id].valid = 1;
+    hmi_led[hw_id].c = c;
+    repaint(hw_id);
+}
+
+static void led_clear_hmi(int hw_id)
+{
+    if (hw_id < 0 || hw_id >= NACTUATORS)
+	return;
+
+    hmi_led[hw_id].valid = 0;
+    repaint(hw_id);
+}
+
+static void led_clear_hmi_all(void)
+{
+    for (int i = 0; i < NACTUATORS; i++)
+	hmi_led[i].valid = 0;
+
+    repaint_all();
+}
+
+/*
+ * LV2_HMI_LED_Colour, from mod-host's lv2-hmi.h. The plugin picks one of these
+ * eight; we render it at full brightness and let set_led_rgb carry anything
+ * finer.
+ */
+/* The wire carries plain integers; a plugin could send anything. */
+static unsigned char clamp_u8(int v)
+{
+    if (v < 0)
+	return 0;
+
+    return v > 255 ? 255 : (unsigned char) v;
+}
+
+static struct led_rgb hmi_colour_to_rgb(int colour, int blink)
+{
+    static const unsigned char table[8][3] = {
+	{   0,   0,   0 },	/* Off	   */
+	{ 255,   0,   0 },	/* Red	   */
+	{   0, 255,   0 },	/* Green   */
+	{   0,   0, 255 },	/* Blue	   */
+	{   0, 255, 255 },	/* Cyan	   */
+	{ 255,   0, 255 },	/* Magenta */
+	{ 255, 255,   0 },	/* Yellow  */
+	{ 255, 255, 255 },	/* White   */
+    };
+
+    if (colour < 0 || colour > 7)
+	colour = 0;
+
+    return (struct led_rgb) { table[colour][0], table[colour][1],
+			      table[colour][2], blink };
+}
+
+static void on_sysmsg(int etype, uint8_t page, uint8_t subpage,
+		      const char *msg, void *user)
+{
+    (void) page;
+    (void) subpage;
+    (void) user;
+
+    int id, colour, a, b;
+
+    switch (etype)
+    {
+    case SYSMSG_SPECIAL_REQ:
+	/*
+	 * "restart" means mod-host has just come up and knows about no
+	 * addressings yet; "pages" follows a remove-all. Either way nothing
+	 * currently has a claim, so drop every override and let the binding
+	 * policy show through until a plugin says otherwise.
+	 */
+	led_clear_hmi_all();
+	break;
+
+    case SYSMSG_UNASSIGN:
+	if (sscanf(msg, "%d", &id) == 1)
+	    led_clear_hmi(id);
+	break;
+
+    case SYSMSG_LED_BLINK:
+	/* "<id> <colour> <on_ms> <off_ms>". Negative on_ms is one of the
+	 * LV2_HMI_LED_Blink_* speeds; either way non-zero means blinking, and
+	 * the rate is the surface's own. */
+	if (sscanf(msg, "%d %d %d %d", &id, &colour, &a, &b) == 4)
+	    led_set_hmi(id, hmi_colour_to_rgb(colour, a != 0));
+	break;
+
+    case SYSMSG_LED_RGB:
+	/* "<id> <r> <g> <b> <on_ms> <off_ms>", ours. The only call that can
+	 * express the LP1's scheme, which needs hue and brightness at once. */
+	{
+	    int r, g, bl, on, off;
+
+	    if (sscanf(msg, "%d %d %d %d %d %d", &id, &r, &g, &bl, &on, &off) == 6)
+		led_set_hmi(id, (struct led_rgb) {
+		    clamp_u8(r), clamp_u8(g), clamp_u8(bl), on != 0 });
+	}
+	break;
+
+    case SYSMSG_LED_BRIGHTNESS:
+	/* "<id> <colour> <brightness>". Brightness 0 is off regardless of
+	 * colour; the pad has three levels and the Launchpad palette none, so
+	 * anything finer waits for set_led_rgb. */
+	if (sscanf(msg, "%d %d %d", &id, &colour, &a) == 3)
+	{
+	    struct led_rgb c = hmi_colour_to_rgb(a == 0 ? 0 : colour, 0);
+
+	    if (a > 0 && a < 50)
+	    {
+		c.r /= 2;
+		c.g /= 2;
+		c.b /= 2;
+	    }
+
+	    led_set_hmi(id, c);
+	}
+	break;
+
+    default:
+	break;
+    }
 }
 
 /* -------------------------------------------------------------- protocol -- */
@@ -774,6 +1913,7 @@ static void cmd_control_rm(struct hmi_msg *m)
 	    continue;
 
 	memset(&bindings[hw_id], 0, sizeof(bindings[hw_id]));
+	hmi_led[hw_id].valid = 0;	/* see clear_all_bindings() */
 	repaint(hw_id);
     }
 }
@@ -830,6 +1970,74 @@ static void lp_rescan(void)
 
     lp_dirty = 1;
     lp_flush();
+}
+
+/*
+ * Open the virtual MIDI port if it is not open already. Called from the same
+ * places as lp_rescan(), so the module appearing late is handled the same way a
+ * Launchpad being plugged in late is.
+ *
+ * Only meaningful while the Launchpad is a control surface: with it disabled
+ * the device is an ordinary MIDI input and every button already reaches the
+ * graph directly, so there is nothing to forward.
+ */
+static void vmidi_rescan(void)
+{
+    if (!lp_enabled || vmidi_fd >= 0)
+	return;
+
+    int card = lp_midi_find_card(VMIDI_DEVICE_MATCH);
+
+    if (card < 0)
+	return;
+
+    vmidi_fd = lp_midi_open_port(card, 0);
+
+    if (vmidi_fd >= 0)
+    {
+	printf("padd: unaddressed buttons go out on card %d (%s)\n",
+	       card, VMIDI_DEVICE_MATCH);
+	fflush(stdout);
+    }
+}
+
+/*
+ * One unclaimed button press or release, as a note on the virtual port.
+ *
+ * The note number is the Launchpad's own programmer-mode numbering, so a
+ * mapping already written for a directly connected Launchpad keeps meaning what
+ * it meant. Nothing on the other end needs to know where the note came from --
+ * the looper matches it in its ordinary MIDI button table.
+ *
+ * Both edges are sent. A release is a real note-off rather than a note-on with
+ * velocity 0; the ALSA sequencer bridge normalises one into the other anyway,
+ * but sending it plainly is one less thing to explain.
+ */
+static void proxy_send_note(int index, int pressed)
+{
+    if (vmidi_fd < 0)
+	return;
+
+    int note = launchpad_index_to_note(index);
+
+    if (note < 0)
+	return;
+
+    unsigned char msg[3] = {
+	(unsigned char) (pressed ? 0x90 : 0x80),
+	(unsigned char) note,
+	(unsigned char) (pressed ? 127 : 0)
+    };
+
+    ssize_t n = write(vmidi_fd, msg, sizeof(msg));
+
+    if (n != (ssize_t) sizeof(msg))
+    {
+	/* The loopback has no reader, or the module went away. Drop the port
+	 * and let the rescan pick it up again rather than logging per press. */
+	close(vmidi_fd);
+	vmidi_fd = -1;
+    }
 }
 
 static void watch_init(void)
@@ -896,6 +2104,8 @@ static void config_changed(void)
     if (pad_on == pad_enabled && lp_on == lp_enabled)
 	return;		/* something else under /data/config moved */
 
+    const int lp_was_enabled = lp_enabled;
+
     /*
      * Adopt the new values before writing. write_descriptor() renames into this
      * very directory, which fires the watch again; without this the next pass
@@ -905,6 +2115,23 @@ static void config_changed(void)
     lp_enabled = lp_on;
 
     write_descriptor(pad_on, lp_on);
+    write_midi_ignore(lp_on);
+
+    /*
+     * The file is current, but jackd only reads it when it registers a port,
+     * which for an already-attached device happened at startup. The Launchpad's
+     * role therefore does not actually change until the audio stack is rebuilt,
+     * and request_restart() deliberately does not go that far -- restarting
+     * jackd tears down every plugin and connection in the pedalboard, which is
+     * far more than a settings toggle should do to someone who is playing.
+     */
+    if (lp_on != lp_was_enabled)
+    {
+	printf("padd: launchpad %s -- reboot to change its MIDI role\n",
+	       lp_on ? "enabled as a control surface" : "released as a MIDI device");
+	fflush(stdout);
+    }
+
     request_restart();
 }
 
@@ -975,6 +2202,23 @@ static void pad_start(void)
     }
 
     pad_set_rotation(read_rotation());
+
+    /*
+     * Whatever is already held is not a press: ignore it until it has been
+     * released once. The case this exists for is the boot-time mode buttons
+     * (looppad-bootkeys, run by S06boardvariant): someone holding lower-right
+     * through boot to choose jack mode is still holding it when padd starts.
+     * Same for a button held across a padd restart. pad_led.c does the
+     * ignoring, as in pusalp1.
+     */
+    uint32_t held = pad_read_init_buttons();
+    if (held)
+    {
+	printf("padd: buttons held at start (physical 0x%04x) ignored until "
+	       "released\n", (unsigned) held);
+	pad_ignore_until_released(held);
+    }
+
     pad_set_button_callback(button_event);
 
     if (pad_led_start() != 0)
@@ -1187,18 +2431,25 @@ static int selftest(void)
 }
 
 /*
- * Keep off the CPUs reserved for audio.
+ * Keep off any CPUs reserved for audio.
  *
- * The LED thread runs SCHED_FIFO at the maximum priority and wakes every
- * millisecond to strobe the next column. That is above jackd's -P70, so on a
- * shared core it wins every contest -- a 1 kHz high-priority timer on the audio
- * CPU is a recipe for xruns.
+ * ON THIS IMAGE THIS IS CURRENTLY A NO-OP, AND THAT IS FINE. cmdline.txt used
+ * to carry isolcpus=3 nohz_full=3 rcu_nocbs=3 and this note used to say jackd's
+ * RT threads lived on the isolated core. They never did -- nothing was ever
+ * pinned there -- so the isolation was dropped rather than made real; see
+ * board/looppad_jack/kernel.fragment.in for the reasoning. The kernel now
+ * reports an empty isolated set, this function returns without touching the
+ * affinity, and padd is free to run anywhere.
  *
- * cmdline.txt isolates CPU 3 (isolcpus/nohz_full/rcu_nocbs) and jackd's RT
- * threads live there. Rather than hardcode "not 3", read the set the kernel was
- * actually booted with, so this keeps working if that ever changes. If the file
- * is missing or empty -- no isolation configured -- there is nothing to avoid
- * and the default affinity is right.
+ * The code stays because the isolation can be switched back on from cmdline.txt
+ * alone. Reading the set the kernel was actually booted with, rather than
+ * hardcoding "not 3", is what makes that possible with no change here.
+ *
+ * What keeps this process out of the audio graph's way is now priority rather
+ * than placement. The LED thread wakes every millisecond to strobe the next
+ * column and used to run SCHED_FIFO at the maximum, 99, which beat jackd's -P70
+ * on any core they shared. It runs at PAD_LED_THREAD_PRIO (40) instead, below
+ * both the audio graph and the threaded IRQs.
  */
 static void avoid_isolated_cpus(void)
 {
@@ -1334,11 +2585,38 @@ int main(int argc, char **argv)
 
     read_variant();
     read_config(&pad_enabled, &lp_enabled);
+
+    /*
+     * Create shared memory segments for LP1 plugin communication. Must be
+     * early so the plugin can open them when loaded by mod-host.
+     */
+    init_lp1_shm();
+
+    /*
+     * Well before S65modhost. mod-host opens /sys_msgs without O_CREAT and
+     * never retries, so if the segment is not there when it starts, no plugin
+     * can drive an LED until something restarts mod-host. Unconditional and
+     * early for the same reason: a failure to find the pad or the Launchpad
+     * must not cost us the channel.
+     *
+     * A failure here is not fatal. padd runs exactly as it did before, with
+     * LEDs following mod-ui's addressing state and nothing else.
+     */
+    if (sysmsg_open() == 0)
+	sysmsg_start(on_sysmsg, NULL);
+
+    /*
+     * Before lp_rescan() opens anything, and well before S60jackd starts: the
+     * bridge has to be able to read this the first time it looks at a device.
+     */
+    write_midi_ignore(lp_enabled);
+
     lp_midi_init(&lp);
     launchpad_invalidate();
 
     pad_start();
     lp_rescan();
+    vmidi_rescan();
 
     repaint_all();		/* everything dark until mod-ui says otherwise */
     lp_flush();
@@ -1377,12 +2655,43 @@ int main(int argc, char **argv)
     else
 	perror("padd: timerfd_create");
 
+    /*
+     * Blink phase. Separate from the rescan timer because a two-second blink is
+     * not a blink; 250 ms matches the rate the LP1's own Launchpad driver uses,
+     * so a pad driven by the looper looks the same whichever side is drawing.
+     *
+     * Left running rather than armed on demand: it is four wakeups a second on
+     * a thread already pinned off the isolated CPUs, and blink_tick() returns
+     * without touching the device when nothing is blinking, so an idle daemon
+     * still sends no MIDI.
+     */
+    int blink_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    if (blink_fd >= 0)
+    {
+	struct itimerspec its = {
+	    .it_interval = { .tv_sec = 0, .tv_nsec = BLINK_INTERVAL_MS * 1000000L },
+	    .it_value    = { .tv_sec = 0, .tv_nsec = BLINK_INTERVAL_MS * 1000000L },
+	};
+
+	if (timerfd_settime(blink_fd, 0, &its, NULL) != 0)
+	{
+	    perror("padd: blink timerfd_settime");
+	    close(blink_fd);
+	    blink_fd = -1;
+	}
+    }
+    else
+	perror("padd: blink timerfd_create");
+
     if (hmi_link_open(&hmi, port) != 0)
     {
 	lp_midi_close(&lp);
 	pad_stop();
 	return 1;
     }
+
+    wifi_boot_reset();
+    wifi_ap_check();
 
     printf("padd: ready, waiting for mod-ui on %s\n", port);
     fflush(stdout);
@@ -1391,9 +2700,10 @@ int main(int argc, char **argv)
 
     while (running)
     {
-	struct pollfd pfds[4 + LP_MIDI_PORTS];
+	struct pollfd pfds[6 + LP_MIDI_PORTS];
 	int nfds = 0;
 	int slot_hmi, slot_btn, slot_watch = -1, slot_timer = -1;
+	int slot_sys = -1, slot_blink = -1;
 	int slot_lp[LP_MIDI_PORTS];
 
 	slot_hmi = nfds;
@@ -1406,10 +2716,28 @@ int main(int argc, char **argv)
 	pfds[nfds].events = POLLIN;
 	nfds++;
 
+	/* The shm ring is semaphore-driven, so what lands here is the reader
+	 * thread's pipe, not the ring itself. */
+	if (sysmsg_fd() >= 0)
+	{
+	    slot_sys = nfds;
+	    pfds[nfds].fd = sysmsg_fd();
+	    pfds[nfds].events = POLLIN;
+	    nfds++;
+	}
+
 	if (inotify_fd >= 0)
 	{
 	    slot_watch = nfds;
 	    pfds[nfds].fd = inotify_fd;
+	    pfds[nfds].events = POLLIN;
+	    nfds++;
+	}
+
+	if (blink_fd >= 0)
+	{
+	    slot_blink = nfds;
+	    pfds[nfds].fd = blink_fd;
 	    pfds[nfds].events = POLLIN;
 	    nfds++;
 	}
@@ -1439,7 +2767,25 @@ int main(int argc, char **argv)
 	    nfds++;
 	}
 
-	int n = poll(pfds, nfds, -1);
+	/*
+	 * Blocking forever is right whenever something else owns the pad's
+	 * LEDs, because then every repaint is driven by an fd that is already
+	 * in this set. It is wrong while the LP1 plugin owns them: that path is
+	 * a poll of a shared memory counter, nothing wakes us when it moves,
+	 * and the only periodic wakeup otherwise in this loop is the 250 ms
+	 * blink tick. A beat flash is shorter than that, so at 250 ms the
+	 * plugin's MIDI clock indicator aliases into nonsense and every other
+	 * LED lags a quarter second behind the audio.
+	 *
+	 * So take a timeout only when the plugin is actually driving, which is
+	 * never the case in the default bank. An idle mod-host bank still
+	 * sleeps until something happens.
+	 */
+	int timeout = (pad_leds_shm != NULL &&
+		       active_bank != BANK_2_MAGENTA &&
+		       !selecting_bank_mode) ? LP1_LED_POLL_MS : -1;
+
+	int n = poll(pfds, nfds, timeout);
 
 	if (n < 0)
 	{
@@ -1456,6 +2802,11 @@ int main(int argc, char **argv)
 	 */
 	if (pfds[slot_btn].revents & POLLIN)
 	    drain_button_events();
+
+	/* Then LED updates, so a colour change and the press that caused it are
+	 * rendered by the same lp_flush() at the bottom of the pass. */
+	if (slot_sys >= 0 && (pfds[slot_sys].revents & POLLIN))
+	    sysmsg_drain();
 
 	/* One drain covers every port, so just decide whether any is ready. */
 	for (int i = 0; i < LP_MIDI_PORTS; i++)
@@ -1477,7 +2828,10 @@ int main(int argc, char **argv)
 	    drain_watch_events(&cfg, &snd);
 
 	    if (snd)
+	    {
 		lp_rescan();
+		vmidi_rescan();
+	    }
 
 	    if (cfg)
 		config_changed();
@@ -1490,6 +2844,17 @@ int main(int argc, char **argv)
 	    (void) got;
 
 	    lp_rescan();
+	    vmidi_rescan();
+	    wifi_ap_check();
+	}
+
+	if (slot_blink >= 0 && (pfds[slot_blink].revents & POLLIN))
+	{
+	    uint64_t ticks;
+	    ssize_t got = read(blink_fd, &ticks, sizeof(ticks));
+	    (void) got;
+
+	    blink_tick();
 	}
 
 	if (pfds[slot_hmi].revents & (POLLIN | POLLHUP | POLLERR))
@@ -1502,6 +2867,12 @@ int main(int argc, char **argv)
 	    }
 	}
 
+	/* Poll LP1 plugin LED feedback via shared memory */
+	poll_lp1_leds();
+
+	/* Update bank indicator LED and bank selection mode if active */
+	update_bank_leds();
+
 	/* One write per loop pass rather than one per repaint: a pedalboard
 	 * load can touch every binding, and that is 64 pads' worth of SysEx
 	 * best sent as three messages instead of sixty-four. */
@@ -1509,6 +2880,16 @@ int main(int argc, char **argv)
     }
 
     printf("padd: shutting down\n");
+
+    /* Stops the reader thread and unmaps, but leaves /sys_msgs in place so
+     * mod-host's mapping stays valid across a padd restart. */
+    sysmsg_close();
+
+    if (vmidi_fd >= 0)
+    {
+	close(vmidi_fd);
+	vmidi_fd = -1;
+    }
 
     if (lp_midi_connected(&lp))
     {
@@ -1524,10 +2905,16 @@ int main(int argc, char **argv)
 
     if (timer_fd >= 0)
 	close(timer_fd);
+
+    if (blink_fd >= 0)
+	close(blink_fd);
     if (inotify_fd >= 0)
 	close(inotify_fd);
 
     hmi_link_close(&hmi, port);
+
+    /* Clean up LP1 shared memory segments */
+    cleanup_lp1_shm();
 
     return rv;
 }

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Put a backup that the user chose to restore in place, before anything reads or
+# writes /data. Nothing to do on any other boot. See /usr/bin/looppad-backup.
+[ "$1" = "start" ] || exit 0
+[ -d /data/.restore ] || exit 0
+mountpoint -q /data || exit 0
+/usr/bin/looppad-backup apply || echo "datarestore: failed, will try again on the next boot"
+exit 0

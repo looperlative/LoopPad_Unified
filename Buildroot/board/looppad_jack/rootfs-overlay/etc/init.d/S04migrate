@@ -1,0 +1,132 @@
+#!/bin/sh
+# First boot after a USB stick upgrade: from LoopPad_OS (most of this file), or
+# between unified releases (looppad-upgrade; the block just below). Does nothing
+# on any other boot.
+#
+# The upgrader (tools/legacy-upgrade/, run by the old OS) left:
+#   - this OS in slot B = p4, at the end of the card, with /data still on p3
+#     exactly as LoopPad_OS had it, and /boot/looppad-parts.txt saying so
+#   - /boot/slots/B/        this OS's kernel, DTB, overlays, cmdline (root=p4)
+#   - /boot/legacy/         LoopPad_OS's boot files, for rollback-sdcard.sh --legacy
+#   - /boot/config-unified.txt   this OS's config.txt, not yet active
+#   - /boot/tryboot.txt     the same with os_prefix=slots/B/, which the firmware
+#                           used for THIS boot only (reboot "0 tryboot")
+#   - /data/.legacy-looppad-os   the marker that gets us here
+#
+# So this boot is on probation: the firmware read tryboot.txt for this boot
+# only, and until config.txt changes, any reset brings LoopPad_OS back.
+# Reaching this script is NOT the bar for keeping the new OS - an LP1 owner
+# needs the looper, not a kernel. This script only prepares /data (harmless to
+# LoopPad_OS) and starts looppad-commit in the background, which commits once
+# pusalp1 has run cleanly for a while, and otherwise reboots back to
+# LoopPad_OS. Nothing in the boot root is touched here.
+#
+# Every step is idempotent. A power cut between looppad-commit's switch of
+# config.txt and its clean-up on /data shows up as a normal (not tryboot) boot
+# with the marker still present and config.txt booting slot B: this finishes it.
+
+[ "$1" = "start" ] || exit 0
+
+log() { echo "migrate: $*"; logger -t migrate "$*" 2>/dev/null || true; }
+
+# --- An upgrade between unified releases (looppad-upgrade) ----------------------
+# It left /data/.looppad-upgrade-state = "<VERSION> <slot>" and tryboot.txt
+# booting that slot. On the tryboot boot, looppad-commit decides. On a normal
+# boot, either the commit happened and a power cut kept it from tidying up
+# (we are running the new slot: finish), or the probation failed and this is
+# the old slot again (looppad-usbwatch shows that and clears the state).
+STATE=/data/.looppad-upgrade-state
+if [ -f "${STATE}" ] && mountpoint -q /data; then
+    if looppad-parts tryboot; then
+        log "booted $(cut -d' ' -f1 "${STATE}") on probation (tryboot); looppad-commit decides"
+        start-stop-daemon -S -b -x /usr/bin/looppad-commit -- --ab
+        exit 0
+    fi
+    T=$(cut -d' ' -f2 "${STATE}")
+    root=$(sed -n 's/.*root=\(\/dev\/mmcblk0p[0-9]*\).*/\1/p' /proc/cmdline)
+    case "${T}" in
+        A|B)
+            if [ "$(looppad-parts slot "${T}")" = "${root}" ] && \
+               grep -q "^os_prefix=slots/${T}/" /boot/config.txt 2>/dev/null; then
+                log "upgrade to slot ${T} had committed; finishing"
+                if mount -o remount,rw /boot 2>/dev/null; then
+                    rm -f /boot/tryboot.txt /boot/config.txt.new
+                    sync
+                    mount -o remount,ro /boot 2>/dev/null
+                fi
+                /usr/bin/looppad-commit --ab-finish
+            fi
+            ;;
+    esac
+    exit 0
+fi
+
+MARKER=/data/.legacy-looppad-os
+[ -f "${MARKER}" ] || exit 0
+mountpoint -q /data || exit 0
+
+log "first boot after the upgrade from LoopPad_OS"
+
+# --- /data -------------------------------------------------------------------
+# Everything LoopPad_OS kept - LP1/ (loops, config, licence), config/
+# (hostname, WiFi, AP), dropbear/ (host keys, so ssh fingerprints do not
+# change) - stays as it is. Only add what this OS expects and the old one
+# never made.
+mkdir -p /data/config /data/log /data/alsa /data/bin /data/root/.config \
+         /data/looper/recordings /data/looper/flash
+[ -f /data/config/looppad_mode ] || echo pusa > /data/config/looppad_mode
+
+# Never let any pusalp1 grow /data into slot B, which sits right after it.
+[ -f /data/.grown ] || echo migrated > /data/.grown
+
+# S05firstboot keys its one-time seeding on this stamp, and the old OS already
+# wrote it; keep it, so the seeding (which would only add defaults) is skipped.
+[ -f /data/.initialized ] || touch /data/.initialized
+
+# The SSH key LoopPad_OS was built with lives in its rootfs, which is slot A
+# (p2), still intact. Copy it to /data so whoever could ssh in before still can.
+OLDROOT=/tmp/migrate-oldroot
+mkdir -p "${OLDROOT}"
+if mount -t ext4 -o ro "$(looppad-parts SLOT_A)" "${OLDROOT}" 2>/dev/null; then
+    if [ -s "${OLDROOT}/etc/ssh/authorized_keys.root" ]; then
+        touch /data/config/authorized_keys
+        cat "${OLDROOT}/etc/ssh/authorized_keys.root" /data/config/authorized_keys \
+            | grep -v '^[[:space:]]*$' | sort -u > /data/config/authorized_keys.new
+        mv -f /data/config/authorized_keys.new /data/config/authorized_keys
+        chmod 600 /data/config/authorized_keys
+        # S00mount already built root's key list for this boot, before the key
+        # above was on /data - add it now, or ssh only works from the next boot.
+        cat /data/config/authorized_keys /root/.ssh/authorized_keys 2>/dev/null \
+            | grep -v '^[[:space:]]*$' | sort -u > /root/.ssh/authorized_keys.tmp \
+            && mv -f /root/.ssh/authorized_keys.tmp /root/.ssh/authorized_keys
+        chmod 600 /root/.ssh/authorized_keys 2>/dev/null
+        log "kept LoopPad_OS's SSH key"
+    fi
+    umount "${OLDROOT}" 2>/dev/null
+fi
+rmdir "${OLDROOT}" 2>/dev/null
+sync
+
+# --- Probation ----------------------------------------------------------------
+if looppad-parts tryboot; then
+    log "booted on probation (tryboot); looppad-commit decides"
+    start-stop-daemon -S -b -x /usr/bin/looppad-commit
+    exit 0
+fi
+
+if grep -q '^os_prefix=slots/B/' /boot/config.txt 2>/dev/null; then
+    # Committed, but the power went before /data was tidied up.
+    log "commit had happened; finishing"
+    if mount -o remount,rw /boot 2>/dev/null; then
+        rm -f /boot/tryboot.txt /boot/config-unified.txt /boot/config.txt.new
+        sync
+        mount -o remount,ro /boot 2>/dev/null
+    fi
+    /usr/bin/looppad-commit --finish
+    exit 0
+fi
+
+# Neither: this OS booted without tryboot from a config.txt that is not ours.
+# Not a state the upgrader creates; leave everything as it is.
+log "marker present but this is neither a probation boot nor a committed one; leaving it"
+exit 0

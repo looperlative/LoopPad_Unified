@@ -1,0 +1,265 @@
+/*
+ * LP1 pedal styling.
+ *
+ * Every selector is namespaced with {{{cns}}} -- a per-plugin class suffix
+ * mod-ui derives from the escaped plugin URI plus version (modgui.js:145) and
+ * substitutes when it renders this file as a Mustache template.  All plugin
+ * stylesheets are injected into one document, so an unnamespaced rule would
+ * leak into other plugins' icons.
+ *
+ * Asset URLs go through /resources/<file>{{{ns}}}.  EffectResource
+ * (mod/webserver.py:855-872) serves this bundle's modgui directory first and
+ * falls back to mod-ui's shared html/resources on a 404, so both this bundle's
+ * logo.png and mod-ui's own artwork are reachable through the same prefix.
+ *
+ * Colours are sampled from the LP3 plugin's panel so the two look like the same
+ * product.
+ */
+
+/* = PANEL
+================================================ */
+.lp1{{{cns}}} {
+    position: absolute;
+    width: 824px;
+    /* Sized around the output strip, not chosen for looks: it starts at 70px
+     * and nine 56px jack rows take it to 574px.
+     */
+    height: 620px;
+    border-radius: 32px;
+    background:
+        /* top edge highlight, ~20px, light lavender fading into the body */
+        linear-gradient(to bottom,
+                        rgb(166,122,206) 0px,
+                        rgba(166,122,206,0) 22px),
+        /* bottom edge, slightly lifted */
+        linear-gradient(to top,
+                        rgb(37,13,61) 0px,
+                        rgba(37,13,61,0) 26px),
+        /* body: brighter at the left, as on the LP3 panel */
+        linear-gradient(to right,
+                        rgb(58,7,106) 0%,
+                        rgb(47,4,86) 50%,
+                        rgb(36,2,66) 100%);
+    font-family: "Questrial", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+
+/* = BRANDING
+================================================ */
+.lp1{{{cns}}} .lp1-logo {
+    position: absolute;
+    top: 22px;
+    left: 26px;
+    width: 242px;
+    height: 49px;
+    background-image: url(/resources/logo.png{{{ns}}});
+    background-repeat: no-repeat;
+    background-size: 242px 49px;
+    z-index: 10;
+}
+
+.lp1{{{cns}}} .lp1-model {
+    position: absolute;
+    top: 20px;
+    left: 292px;
+    color: #fff;
+    font-size: 40px;
+    line-height: 1;
+    letter-spacing: 1px;
+    z-index: 10;
+}
+
+.lp1{{{cns}}} .lp1-strapline {
+    position: absolute;
+    top: 66px;
+    left: 294px;
+    color: rgba(255,255,255,0.45);
+    font-size: 13px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    z-index: 10;
+}
+
+/* = TRACK LEDS
+================================================
+ * Eight indicators driven from the monitored track state outputs by
+ * modgui/javascript.js, which only ever sets a class here.  The colours mirror
+ * the Launchpad mapping in launchpad.c:181.
+ */
+.lp1{{{cns}}} .lp1-tracks {
+    position: absolute;
+    top: 150px;
+    left: 130px;
+    width: 560px;
+    display: flex;
+    justify-content: space-between;
+    z-index: 10;
+}
+
+.lp1{{{cns}}} .lp1-track {
+    width: 54px;
+    text-align: center;
+}
+
+.lp1{{{cns}}} .lp1-led {
+    width: 34px;
+    height: 34px;
+    margin: 0 auto 8px;
+    border-radius: 50%;
+    background: rgb(24,10,38);
+    border: 2px solid rgba(255,255,255,0.22);
+    box-sizing: border-box;
+}
+
+.lp1{{{cns}}} .lp1-track-num {
+    color: rgba(255,255,255,0.5);
+    font-size: 15px;
+    letter-spacing: 1px;
+}
+
+.lp1{{{cns}}} .lp1-led-off {
+    background: rgb(24,10,38);
+}
+
+.lp1{{{cns}}} .lp1-led-green {
+    background: rgb(46,226,106);
+    border-color: rgba(150,255,190,0.8);
+    box-shadow: 0 0 14px rgba(46,226,106,0.85);
+}
+
+.lp1{{{cns}}} .lp1-led-red {
+    background: rgb(255,64,64);
+    border-color: rgba(255,170,170,0.8);
+    box-shadow: 0 0 14px rgba(255,64,64,0.85);
+}
+
+.lp1{{{cns}}} .lp1-led-yellow {
+    background: rgb(255,214,54);
+    border-color: rgba(255,240,170,0.8);
+    box-shadow: 0 0 14px rgba(255,214,54,0.85);
+}
+
+/* Blink means "in progress".  Animating opacity rather than the colour keeps
+ * one rule working for every colour.
+ */
+@keyframes lp1-blink{{{cns}}} {
+    0%, 45%   { opacity: 1; }
+    55%, 100% { opacity: 0.18; }
+}
+
+.lp1{{{cns}}} .lp1-blink {
+    animation: lp1-blink{{{cns}}} 0.7s steps(1, end) infinite;
+}
+
+/* = BYPASS
+================================================ */
+.lp1{{{cns}}} .mod-light {
+    position: absolute;
+    top: 486px;
+    left: 50%;
+    margin-left: -16px;
+    width: 32px;
+    height: 32px;
+    background-position: center center;
+    background-repeat: no-repeat;
+}
+
+/* The footswitch image is shipped in this bundle rather than referenced from
+ * mod-ui's shared artwork.  EffectResource (mod/webserver.py:855-872) looks as
+ * though it falls back to html/resources on a 404, but it does not: requesting
+ * /resources/pedals/footswitch.png returns 404, while /resources/logo.png from
+ * this bundle returns 200.  Every dm-* and lpplug bundle ships its own copies
+ * for the same reason.
+ */
+.lp1{{{cns}}} .mod-footswitch {
+    position: absolute;
+    bottom: 30px;
+    left: 50%;
+    margin-left: -33px;
+    width: 66px;
+    height: 66px;
+    cursor: pointer;
+    background-image: url(/resources/footswitch.png{{{ns}}});
+    background-position: bottom center;
+    background-repeat: no-repeat;
+    background-size: auto 132px;
+}
+
+.lp1{{{cns}}} .mod-footswitch.on {
+    background-position-y: top !important;
+}
+
+/* = PORT STRIPS
+================================================
+ * Do not set a height on the jack rows.  dashboard.css:255-374 gives
+ * .mod-audio-input / .mod-audio-output / .mod-midi-* a height of 56px and draws
+ * the socket artwork as their background, with the draggable .mod-output-jack
+ * positioned absolute at top:0 inside them.  Overriding the height leaves that
+ * 56px artwork sticking out of a shorter row, which reads as the connectors
+ * being misaligned with their labels.
+ *
+ * So the pitch is fixed at 56px plus whatever margin we add, and the panel is
+ * sized around it: nine outputs need 9 * 56 = 504px of strip.
+ */
+.lp1{{{cns}}} .mod-pedal-output {
+    top: 70px;
+}
+
+.lp1{{{cns}}} .mod-pedal-input {
+    /* Four input jacks, not three: midi_clk carries mod:rawMIDIClockAccess, but
+     * the filter for that at utils_lilv.cpp:1754 is not in the path feeding the
+     * icon -- /effect/get lists it under ports.midi.input.  4 * 56 = 224px,
+     * centred against the outputs: 70 + (504 - 224) / 2.
+     */
+    top: 210px;
+}
+
+.lp1{{{cns}}} .mod-pedal-input .mod-audio-input,
+.lp1{{{cns}}} .mod-pedal-input .mod-midi-input,
+.lp1{{{cns}}} .mod-pedal-input .mod-cv-input,
+.lp1{{{cns}}} .mod-pedal-output .mod-audio-output,
+.lp1{{{cns}}} .mod-pedal-output .mod-midi-output,
+.lp1{{{cns}}} .mod-pedal-output .mod-cv-output {
+    /* pedals.css:152-157 defaults this to 13px, which would make the strip
+     * 621px and force a needlessly tall panel.  The rows still keep their own
+     * 56px height from dashboard.css.
+     */
+    margin-bottom: 0;
+}
+
+/* = PORT LABELS
+================================================
+ * The strips sit outside the panel body (left:-88px / right:-87px in
+ * pedals.css), so the labels are pushed back across the panel edge to sit on
+ * the artwork rather than floating over the pedalboard canvas.
+ *
+ * pointer-events:none is required, not cosmetic: the strips are z-index 30 and
+ * therefore above the drag handle, and a label that swallowed mousedown would
+ * break dragging a connection off that jack.
+ */
+.lp1{{{cns}}} .lp1-port-label {
+    position: absolute;
+    top: 15px;                  /* centred in the 56px jack row */
+    width: 280px;
+    color: rgba(255,255,255,0.95);
+    font-size: 23px;
+    line-height: 26px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.85);
+    pointer-events: none;
+}
+
+.lp1{{{cns}}} .mod-pedal-input .lp1-port-label {
+    left: 96px;      /* strip is 88 wide, so this lands 8px inside the panel */
+    text-align: left;
+}
+
+.lp1{{{cns}}} .mod-pedal-output .lp1-port-label {
+    right: 95px;     /* strip is 87 wide, so this ends 8px inside the panel */
+    text-align: right;
+}
+
+.lp1{{{cns}}} .lp1-port-label-midi {
+    color: rgba(150,230,255,0.92);
+}

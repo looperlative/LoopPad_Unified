@@ -1,0 +1,13 @@
+Connections:
+  LP1:MIDIIN
+    system:midi_capture_1
+  LP1:INR
+    system:capture_2
+  LP1:INL
+    system:capture_1
+  LP1:MIDIOUT
+    system:midi_playback_1
+  LP1:OUTR
+    system:playback_2
+  LP1:OUTL
+    system:playback_1

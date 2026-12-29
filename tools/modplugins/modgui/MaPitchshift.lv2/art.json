@@ -1,0 +1,24 @@
+{
+    "_comment": [
+        "Input to make-modgui-art.py. Knob values are the defaults from",
+        "MaPitchshift_dsp.ttl (and default-preset.ttl, which agrees), so the",
+        "screenshot shows the pedal exactly as it looks the moment you drop it",
+        "on a pedalboard. Ranges are copied from the same file; the generator",
+        "needs them to pick the right film-strip frame and cannot read TTL.",
+        "The knob titles repeat the lv2:name overrides in modgui.ttl - change",
+        "them together. Art filenames live in art.list, not here.",
+        "inputs/outputs are the AUDIO port counts, which decide how many jack",
+        "stubs the pedal is drawn with. MaPitchshift is mono in, stereo out."
+    ],
+    "slug": "mapitchshift",
+    "brand": "DISTRHO",
+    "label": "MaPitchshift",
+    "inputs": 1,
+    "outputs": 2,
+    "controls": [
+        { "title": "Blur",   "value": 0.0,   "minimum": 0.0,  "maximum": 0.25 },
+        { "title": "Window", "value": 100.0, "minimum": 0.1,  "maximum": 1000.0 },
+        { "title": "Ratio",  "value": 1.0,   "minimum": 0.25, "maximum": 4.0 },
+        { "title": "Xfade",  "value": 1.0,   "minimum": 0.0,  "maximum": 1.0 }
+    ]
+}

@@ -1,0 +1,69 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Mon, 17 Aug 2026 09:40:00 -0700
+Subject: [PATCH] effects: name the per-plugin JACK threads
+
+mod-host opens one JACK client per plugin instance, so the DSP for a pedalboard
+is spread over one thread per plugin. None of them has a name: they all inherit
+the process name and show up in htop, ps -L and /proc/<pid>/task/*/comm as an
+undifferentiated wall of "mod-host". On jack1 that hardly mattered, because the
+engine ran them strictly one at a time and the only interesting number was the
+total. On jack2 it is the whole picture - which plugin costs what, and which
+core it landed on - and there was no way to read it.
+
+Name each thread from its instance number in the thread-init callback, which
+JACK already calls once on each client's process thread and which mod-host
+already registers per effect with the effect_t as its argument. Per-plugin cost
+then comes straight out of /proc with no tooling at all:
+
+    for t in /proc/$(pidof mod-host)/task/*; do
+        echo "$(cat $t/comm) $(awk '{print $14+$15, $39}' $t/stat)"
+    done
+
+field 14+15 being utime+stime and field 39 the last CPU the thread ran on.
+Cross-check the total against mod-host's own "cpu_load" command over
+nc localhost 5555, which reports jack_cpu_load() for the whole graph.
+
+THE NAME IS "eff_<n>", NOT "effect_<n>", because the kernel caps a thread name
+at 15 characters plus the NUL and silently truncates past it - "effect_" alone
+is 7 of the 15 and the numbers would start colliding in the display long before
+the instance numbers do. The short form keeps three digits of instance clear.
+
+The global client passes NULL rather than an effect (it carries MIDI-learn and
+transport, not plugin audio), so it is named separately instead of being left
+anonymous - an unnamed thread among named ones reads like a bug.
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -2927,5 +2927,32 @@
+ static void JackThreadInit(void* arg)
+ {
++    /* Name the thread after the plugin it runs, so that per-plugin CPU cost and
++     * core placement are readable from /proc and htop. Every plugin instance is
++     * its own JACK client with its own process thread; without this they are all
++     * called "mod-host" and cannot be told apart.
++     *
++     * Safe to do here: JACK calls the thread-init callback once, on the thread
++     * being initialised, before any processing starts.
++     */
++    {
++        const effect_t* const named_effect = (const effect_t*)arg;
++        char thread_name[16];
++
++        if (named_effect != NULL)
++        {
++            /* "eff_" not "effect_": the kernel truncates at 15 characters and
++             * the longer prefix would eat the instance number. */
++            snprintf(thread_name, sizeof(thread_name), "eff_%i", named_effect->instance);
++        }
++        else
++        {
++            /* The global client - MIDI-learn and transport, no plugin audio. */
++            snprintf(thread_name, sizeof(thread_name), "mod-host-glb");
++        }
++
++        pthread_setname_np(pthread_self(), thread_name);
++    }
++
+ /* Disable denormal numbers in floating point calculation.
+  * Denormal numbers happen often in IIR filters, and it can be very slow.
+  */

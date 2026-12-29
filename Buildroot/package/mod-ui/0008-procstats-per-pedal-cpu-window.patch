@@ -1,0 +1,739 @@
+From: LoopPad_Jack
+Subject: [PATCH] procstats: a top-like per-pedal CPU window
+
+`top -H` on the device already shows one thread per pedal: mod-host opens one
+JACK client per plugin instance ("effect_<n>", effects_add() in src/effects.c)
+and, under jack2, each client gets its own process thread, which mod-host names
+"eff_<n>" so they can be told apart in /proc and htop.
+
+What top cannot say is WHICH PEDAL eff_7 is. That instance number is handed out
+by mod-ui's InstanceIdMapper, so the mapping from it to an LV2 URI and a
+/graph/<name> instance exists nowhere but inside mod-ui. The measurement was
+already there; the join was missing.
+
+mod-ui holds both halves -- Host.plugins for the identity, /proc for the cost --
+and already draws the CPU and RAM bars in the bottom bar. So: clicking either
+bar opens a window listing the pedals of the current pedalboard with their CPU
+cost and the core each last ran on, refreshed once a second.
+
+The core column is the point of it as much as the CPU column. jack2 was adopted
+so that a pedalboard could use more than one core, and until now there was no
+way to see whether a given board actually spreads.
+
+THERE IS NO PER-PEDAL MEMORY COLUMN, and there cannot be one: every plugin is
+instantiated inside the single mod-host process, so there is one address space
+and one RSS. Dividing that up would produce numbers that look per-pedal without
+being so. mod-host's total is reported once in the window header instead, next
+to system RAM, DSP load and the xrun count.
+
+ONE PEDAL IS TWO THREADS, which is the one thing that has to be got right for
+the list to mean anything. libjack gives every client both an RT process thread
+(rt_priority 65, five below jackd's 70) and a plain notification thread, and
+both are named eff_<n>. Listed separately, every pedal appears twice -- once
+with its real cost and once with a near-zero figure -- and the reader has no way
+to tell which is which. Threads are therefore folded into rows: pedals by
+instance, everything else by process and thread name, which also collapses
+mod-host's dozen idle housekeeping threads into one line instead of a screen of
+zeroes. CPU is summed over the group; the core and RT priority shown are those
+of the busiest thread in it, which for a pedal is always the process thread, so
+the core column is the core the DSP actually ran on.
+
+Measured on hardware against an independent /proc sample over the same window,
+on a 17-plugin board: Ambience Reverb 32%, Looperlative LP1 6.0%, dm-BigMuff
+3.9%, Gain 2x2 1.2%, with the pedals spread over all four cores -- which is
+what the change was for.
+
+Five notes on the rest of the implementation.
+
+POLLED OVER HTTP, NOT PUSHED OVER THE WEBSOCKET, unlike the existing "stats"
+and "sys_stats" messages. Collecting this walks /proc/<pid>/task for three
+processes; on an RT box at a 1.33 ms period there is no reason to pay for that
+while nobody has the window open. The browser polls /plugin_stats/ once a
+second and only while the window is visible, so the cost is exactly zero
+otherwise.
+
+RATES NEED TWO SAMPLES, so the server keeps the previous one and differences
+against it. A gap longer than _MAX_BASELINE_AGE means the window was closed and
+reopened, and differencing across it would report an average over however long
+it was shut as though it were the current cost; the baseline is discarded
+instead and the column shows "--" for one tick. The threshold is 15s rather
+than something tighter because a poll can simply be late -- a loaded box, or a
+backgrounded tab whose timers the browser throttled -- and an eight-second
+average is a perfectly good answer.
+
+/proc/<pid>/task/<tid>/stat IS SPLIT ON THE LAST ')', not on whitespace. Field 2
+is the comm in parentheses and a comm may contain spaces and ')', which silently
+shifts every later field. Our own threads are eff_<n> and could not trip it, but
+jackd's and padd's threads are not all ours.
+
+THE STYLING IS INJECTED AS A <style> BLOCK FROM JS rather than added to the LESS
+sources, for the reason already documented in the hmi-grid-layout patch: the
+stylesheet that ships is html/css/main.css, a minified build checked into the
+repository, and the release tarball has no node_modules/ to rebuild it from
+LESS. Editing css/less/*.less has no runtime effect. Note also that
+$.fn.window reveals a window with jQuery .show(), which writes an inline
+`display: block`; the window therefore cannot rely on `display: flex`.
+
+jackd and padd are listed alongside the pedals, under "System threads", because
+they compete for the same cores: jackd runs the graph and the ALSA driver at RT
+priority 70 and padd drives the pad LEDs just below it.
+
+diff --git a/html/index.html b/html/index.html
+index 6a76e7c..586debf 100644
+--- a/html/index.html
++++ b/html/index.html
+@@ -113,6 +113,8 @@ $('document').ready(function() {
+         pedalPresetsList: $("#pedal-presets-list"),
+         pedalPresetsOverlay: $("#pedal-presets-list-input"),
+         updateDeviceWindow: $('#cc-device-update-window'),
++        procStatsWindow: $('#mod-procstats-window'),
++        procStatsOpen: $('#mod-cpu, #mod-ram'),
+         saveBox: $('#save-pedalboard'),
+         saveButton: $('#pedalboard-info .js-save'),
+         saveAsButton: $('#pedalboard-info .js-save-as'),
+@@ -298,6 +300,7 @@ $('document').ready(function() {
+ <script type="text/javascript" src="js/effects.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/cloudplugin.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/mididevices.js?v={{version}}"></script>
++<script type="text/javascript" src="js/procstats.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/snapshot.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/hardware.js?v={{version}}"></script>
+ <script type="text/javascript" src="js/share.js?v={{version}}"></script>
+@@ -1054,6 +1057,16 @@ $('document').ready(function() {
+     </div>
+     <!-- END MOD UPDATE/UPGRADE BOX -->
+ 
++    <!-- PEDAL CPU BOX -->
++    <div id="mod-procstats-window" class="mod-hidden">
++        <h1>Pedal CPU</h1><span class="js-close close">&times;</span>
++        <div id="procstats-header"></div>
++        <div id="procstats-scroll">
++            <table id="procstats-table"></table>
++        </div>
++    </div>
++    <!-- END PEDAL CPU BOX -->
++
+     <!-- CONTROL CHAIN DEVICES BOX -->
+     <div id="mod-devices-window" class="mod-hidden">
+         <div class="box">
+diff --git a/html/js/desktop.js b/html/js/desktop.js
+index 631a98b..7ce40dc 100644
+--- a/html/js/desktop.js
++++ b/html/js/desktop.js
+@@ -16,6 +16,8 @@ function Desktop(elements) {
+         pedalPresetsList: $('<div>'),
+         pedalPresetsOverlay: $('<div>'),
+         updateDeviceWindow: $('<div>'),
++        procStatsWindow: $('<div>'),
++        procStatsOpen: $('<div>'),
+         saveBox: $('<div>'),
+         saveButton: $('<div>'),
+         saveAsButton: $('<div>'),
+@@ -135,6 +137,14 @@ function Desktop(elements) {
+         midiPortsList: elements.midiPortsList,
+     })
+ 
++    // The CPU and RAM bars in the bottom bar open the per-pedal CPU list.
++    // Note this is NOT #mod-cpu-stats, the GHz/degC badge next to them, which
++    // already has a click handler of its own that cycles the CPU frequency.
++    this.procStats = new ProcStatsWindow({
++        window: elements.procStatsWindow,
++        open: elements.procStatsOpen,
++    })
++
+     this.hardwareManager = new HardwareManager({
+         address: function (instanceAndSymbol, addressing, callback) {
+             $.ajax({
+diff --git a/html/js/procstats.js b/html/js/procstats.js
+new file mode 100644
+index 0000000..be02e20
+--- /dev/null
++++ b/html/js/procstats.js
+@@ -0,0 +1,228 @@
++// SPDX-FileCopyrightText: 2012-2023 MOD Audio UG
++// SPDX-License-Identifier: AGPL-3.0-or-later
++
++/*
++ * Pedal CPU window: a top-like list of the pedals on the current pedalboard,
++ * their CPU cost and the core each one last ran on.
++ *
++ * The numbers come from /proc/<pid>/task on the server (mod/procstats.py). The
++ * join that makes them useful -- eff_7 is /graph/gxamp -- can only be done
++ * there, because the instance number is handed out by mod-ui's
++ * InstanceIdMapper. See mod/procstats.py for why there is no per-pedal memory
++ * column.
++ */
++
++var PROCSTATS_POLL_MS = 1000
++
++/*
++ * The stylesheet that ships is html/css/main.css, a MINIFIED BUILD checked into
++ * the repository, and the release tarball has no node_modules/ to rebuild it
++ * from the LESS sources. Editing css/less/*.less therefore has no effect at
++ * runtime. Inject the styling from here instead -- same reasoning, and same
++ * approach, as injectGridStyle() in the hmi-grid-layout patch.
++ */
++function injectProcStatsStyle () {
++    if ($('#procstats-style').length) {
++        return
++    }
++    $('<style id="procstats-style">').text([
++        // NO 'display' PROPERTY HERE. $.fn.window reveals the element with
++        // jQuery .show(), and because .mod-hidden hid it from the stylesheet
++        // rather than inline, jQuery has no stored value to restore and writes
++        // the default 'display: block' inline. That would silently override a
++        // 'display: flex' set here, so the layout must work as plain blocks.
++        '#mod-procstats-window {',
++        '  position: absolute; left: 50%; bottom: 60px; margin-left: -320px;',
++        '  width: 640px; z-index: 1000;',
++        '  background: #111; color: #fff; border: 1px solid #444;',
++        '}',
++        '#mod-procstats-window h1 {',
++        '  font-size: 16px; line-height: 1; margin: 0; padding: 12px 14px;',
++        '  color: #fff; float: none;',
++        '}',
++        '#mod-procstats-window .close {',
++        '  position: absolute; top: 8px; right: 12px;',
++        '  font-size: 22px; line-height: 1; color: #fff; cursor: pointer;',
++        '}',
++        '#procstats-header {',
++        '  padding: 0 14px 10px; font-size: 12px; color: #aaa;',
++        '  border-bottom: 1px solid #333;',
++        '}',
++        '#procstats-scroll { max-height: 420px; overflow-y: auto; }',
++        '#mod-procstats-window table {',
++        '  width: 100%; border-collapse: collapse;',
++        '  font-family: monospace; font-size: 12px;',
++        '}',
++        '#mod-procstats-window th {',
++        '  text-align: left; padding: 6px 14px; color: #888;',
++        '  font-weight: normal; position: sticky; top: 0; background: #111;',
++        '}',
++        '#mod-procstats-window td { padding: 3px 14px; white-space: nowrap; }',
++        '#mod-procstats-window td.num { text-align: right; }',
++        '#mod-procstats-window tr.section td {',
++        '  padding-top: 12px; color: #888; border-top: 1px solid #333;',
++        '}',
++        '#mod-procstats-window tr.pedal:hover { background: #222; }',
++        '#mod-procstats-window .dim { color: #777; }',
++        ''
++    ].join('\n')).appendTo($('head'))
++}
++
++function ProcStatsWindow (options) {
++    var self = this
++
++    options = $.extend({
++        window: $('<div>'),
++        open: $()
++    }, options)
++
++    injectProcStatsStyle()
++
++    options.window.window({
++        windowName: "Pedal CPU"
++    })
++
++    options.open.click(function () {
++        if (options.window.is(':visible')) {
++            options.window.window('close')
++        } else {
++            options.window.window('open')
++        }
++    })
++
++    // Poll straight away on open so the window is not blank for a second. That
++    // first sample has no baseline to difference against, so the CPU column
++    // shows "--" until the second one lands; this is the same thing top does on
++    // its first screen.
++    options.window.bind('windowopen', function () {
++        self.poll()
++    })
++
++    this.poll = function () {
++        $.ajax({
++            url: '/plugin_stats/',
++            method: 'GET',
++            success: function (data) {
++                self.render(data)
++            },
++            error: function () {},
++            dataType: 'json'
++        })
++    }
++
++    /*
++     * Rows are built as DOM nodes with .text(), never as concatenated HTML:
++     * the pedal label is a user-chosen instance name and the plugin name comes
++     * straight out of a plugin's TTL, so neither can be trusted as markup.
++     */
++    var cell = function (text, cls) {
++        return $('<td>').text(text).addClass(cls || '')
++    }
++
++    /* A CPU figure of null means "no baseline yet", not "idle". */
++    var cpuCell = function (cpu) {
++        return cpu === null ? cell('--', 'num dim') : cell(cpu.toFixed(1), 'num')
++    }
++
++    var byCpuDesc = function (a, b) {
++        return (b.cpu || 0) - (a.cpu || 0)
++    }
++
++    /*
++     * The Core column is the core the BUSIEST thread of the row last ran on.
++     * For a pedal that is always its JACK process thread -- the sibling
++     * notification thread does nothing once the graph is running -- so this is
++     * the core the DSP actually ran on, which is the whole point of the column
++     * on a jack2 board.
++     */
++    var row = function (label, sublabel, data, cls) {
++        return $('<tr>').addClass(cls || '')
++                        .append(cell(label))
++                        .append(cell(sublabel, 'dim'))
++                        .append(cpuCell(data.cpu))
++                        .append(cell(data.core, 'num'))
++                        .append(cell(data.prio, 'num dim'))
++                        .append(cell(data.threads, 'num dim'))
++    }
++
++    this.render = function (data) {
++        var h = data.header
++        var total = 0
++        var measured = false
++
++        var pedals = data.pedals.slice().sort(byCpuDesc)
++        var others = data.others.slice().sort(byCpuDesc)
++
++        for (var i = 0; i < pedals.length; i++) {
++            if (pedals[i].cpu !== null) {
++                total += pedals[i].cpu
++                measured = true
++            }
++        }
++
++        var header = []
++        if (h.dsp !== null) {
++            header.push('DSP ' + h.dsp.toFixed(1) + '%')
++        }
++        if (h.xruns !== null) {
++            header.push(h.xruns + (h.xruns == 1 ? ' xrun' : ' xruns'))
++        }
++        if (h.ram !== null) {
++            header.push('RAM ' + h.ram.toFixed(1) + '%')
++        }
++        if (h.modhostRss !== null) {
++            header.push('mod-host RSS ' + h.modhostRss + ' MB')
++        }
++        // Pedal CPU is a percentage of ONE core, so on this 4-core box the
++        // total can legitimately reach 400%. Say how many cores there are, or
++        // a total above 100% reads as a bug.
++        header.push('pedals ' + (measured ? total.toFixed(1) + '%' : '--') +
++                    ' of ' + (h.cores * 100) + '% (' + h.cores + ' cores)')
++
++        $('#procstats-header').text(header.join('  ·  '))
++
++        var body = $('<tbody>')
++        body.append($('<tr>')
++            .append($('<th>').text('Pedal'))
++            .append($('<th>').text('Plugin'))
++            .append($('<th>').text('CPU%').addClass('num'))
++            .append($('<th>').text('Core').addClass('num'))
++            .append($('<th>').text('RT').addClass('num'))
++            .append($('<th>').text('Thr').addClass('num')))
++
++        if (pedals.length === 0) {
++            body.append($('<tr>').append(
++                $('<td>').attr('colspan', 6).addClass('dim').text('No pedals loaded')))
++        }
++        for (var j = 0; j < pedals.length; j++) {
++            var p = pedals[j]
++            // An eff_<n> thread whose instance mod-ui no longer knows about is
++            // a pedal caught mid-removal; fall back to the thread name rather
++            // than dropping the row and under-reporting the total.
++            var label = p.instance ? p.instance.replace(/^\/graph\//, '') : p.comm
++            body.append(row(label, p.name || '', p, 'pedal'))
++        }
++
++        if (others.length !== 0) {
++            body.append($('<tr>').addClass('section').append(
++                $('<td>').attr('colspan', 6).text('System threads')))
++            for (var k = 0; k < others.length; k++) {
++                body.append(row(others[k].comm, others[k].proc, others[k]))
++            }
++        }
++
++        $('#procstats-table').empty().append(body)
++    }
++
++    /*
++     * One interval for the lifetime of the page, which does nothing while the
++     * window is hidden. Cheaper to reason about than creating and tearing one
++     * down around every open/close, and it cannot leak a timer if a close path
++     * is ever added that does not fire 'windowclose'.
++     */
++    setInterval(function () {
++        if (options.window.is(':visible')) {
++            self.poll()
++        }
++    }, PROCSTATS_POLL_MS)
++}
+diff --git a/mod/procstats.py b/mod/procstats.py
+new file mode 100644
+index 0000000..8216432
+--- /dev/null
++++ b/mod/procstats.py
+@@ -0,0 +1,315 @@
++# -*- coding: utf-8 -*-
++# SPDX-FileCopyrightText: 2012-2023 MOD Audio UG
++# SPDX-License-Identifier: AGPL-3.0-or-later
++
++"""Per-pedal CPU accounting, read out of /proc.
++
++Every plugin instance in mod-host is its own JACK client ("effect_<n>",
++effects_add() in mod-host's src/effects.c), and under jack2 every client gets
++its own process thread. mod-host names those threads "eff_<n>" so they can be
++told apart in /proc and htop.
++
++What /proc cannot say is *which pedal* eff_7 is: the instance number is handed
++out by mod-ui's InstanceIdMapper, so only mod-ui knows that eff_7 is
++/graph/gxamp running some particular LV2 URI. This module does that join --
++thread cost and core placement from /proc, identity from Host.plugins -- and
++hands the result to the browser.
++
++THERE IS NO PER-PEDAL MEMORY FIGURE HERE, and there cannot be one: every
++plugin is instantiated inside the single mod-host process, so there is one
++address space and one RSS. Only mod-host's total is meaningful, and that is
++reported once in the header rather than being divided up into numbers that
++would look per-pedal without being so.
++"""
++
++import os
++import re
++
++from time import monotonic
++
++from modtools.utils import get_jack_data, get_plugin_info
++
++# /proc/<pid>/task/<tid>/stat field numbers, 1-based as in proc(5). Everything
++# after the comm field is parsed out of a list that starts at field 3, so the
++# index into that list is FIELD - 3.
++_STAT_UTIME = 14
++_STAT_STIME = 15
++_STAT_PROCESSOR = 39
++_STAT_RT_PRIORITY = 40
++
++_HZ = os.sysconf('SC_CLK_TCK')
++
++# The processes worth showing. jackd and padd are here because they compete for
++# the same cores as the pedals: jackd runs the graph and the ALSA driver at RT
++# priority 70, padd drives the pad LEDs just below it.
++_PROCS = (
++    ('mod-host', '/run/mod-host.pid'),
++    ('jackd',    '/run/jackd.pid'),
++    ('padd',     '/run/padd.pid'),
++)
++
++_EFFECT_THREAD_RE = re.compile(r'^eff_(\d+)$')
++
++# Baseline for the rate calculation: (monotonic timestamp, {(pid, tid): ticks}).
++# CPU percentages are a delta against this, so the first call after the window
++# is opened has nothing to compare against and reports None.
++_prev_time = None
++_prev_ticks = {}
++
++# get_plugin_info() is a lilv lookup. It is far too expensive for a 1 Hz path,
++# and the answer never changes for a given URI, so remember it.
++_name_cache = {}
++
++# Polls arrive once a second while the window is open, so a gap this long means
++# the window was closed and reopened; differencing across it would report an
++# average over however long it was shut as if it were the current cost. Discard
++# the baseline instead and show "--" for one tick.
++#
++# Not tighter than this. A poll can simply be late -- a loaded box, a browser
++# tab that was backgrounded and had its timers throttled -- and an eight-second
++# average is a perfectly good answer, whereas a threshold that keeps tripping
++# leaves the column flickering on "--".
++_MAX_BASELINE_AGE = 15.0
++
++
++def _read_pid(pidfile):
++    """Return the pid in *pidfile*, or None if it is missing or stale.
++
++    Read every time rather than cached: mod-host can be restarted underneath a
++    running mod-ui, and a cached pid would then point at nothing (or, once the
++    number wraps, at something else entirely).
++    """
++    try:
++        with open(pidfile, 'r') as fh:
++            pid = int(fh.read().strip())
++    except (IOError, OSError, ValueError):
++        return None
++
++    return pid if os.path.isdir("/proc/%d" % pid) else None
++
++
++def _read_stat(pid, tid):
++    """Parse /proc/<pid>/task/<tid>/stat.
++
++    Returns (ticks, processor, rt_priority) or None if the thread went away
++    while we were looking at it, which is normal and not worth reporting.
++
++    Split on the LAST ')' rather than on whitespace: field 2 is the comm in
++    parentheses and a comm may contain both spaces and ')', so a naive split
++    silently shifts every later field. Our threads are named eff_<n> and could
++    not trip that, but jackd's and padd's are not all ours.
++    """
++    try:
++        with open("/proc/%d/task/%d/stat" % (pid, tid), 'r') as fh:
++            stat = fh.read()
++    except (IOError, OSError):
++        return None
++
++    try:
++        fields = stat[stat.rindex(')') + 1:].split()
++        return (int(fields[_STAT_UTIME - 3]) + int(fields[_STAT_STIME - 3]),
++                int(fields[_STAT_PROCESSOR - 3]),
++                int(fields[_STAT_RT_PRIORITY - 3]))
++    except (IndexError, ValueError):
++        return None
++
++
++def _read_comm(pid, tid):
++    try:
++        with open("/proc/%d/task/%d/comm" % (pid, tid), 'r') as fh:
++            return fh.read().strip()
++    except (IOError, OSError):
++        return None
++
++
++def _read_rss_mb(pid):
++    """mod-host's resident set size in MB, or None."""
++    try:
++        with open("/proc/%d/status" % pid, 'r') as fh:
++            for line in fh:
++                if line.startswith("VmRSS:"):
++                    return round(int(line.split()[1]) / 1024.0, 1)
++    except (IOError, OSError, IndexError, ValueError):
++        pass
++    return None
++
++
++def _plugin_name(uri):
++    name = _name_cache.get(uri)
++    if name is None:
++        try:
++            name = get_plugin_info(uri)['name']
++        except Exception:
++            name = uri.rsplit('/', 1)[-1]
++        _name_cache[uri] = name
++    return name
++
++
++def collect(host):
++    """Build the whole payload for one poll of the pedal CPU window."""
++    global _prev_time, _prev_ticks
++
++    # monotonic, so a clock step (NTP settling once the WiFi comes up) cannot
++    # turn into a wild CPU figure.
++    now = monotonic()
++
++    if _prev_time is None or now - _prev_time > _MAX_BASELINE_AGE:
++        elapsed = None
++    else:
++        elapsed = now - _prev_time
++
++    ticks = {}
++    groups = {}
++    modhost_pid = None
++
++    for procname, pidfile in _PROCS:
++        pid = _read_pid(pidfile)
++        if pid is None:
++            continue
++        if procname == 'mod-host':
++            modhost_pid = pid
++
++        try:
++            tids = os.listdir("/proc/%d/task" % pid)
++        except (IOError, OSError):
++            continue
++
++        for tidstr in tids:
++            try:
++                tid = int(tidstr)
++            except ValueError:
++                continue
++
++            comm = _read_comm(pid, tid)
++            if comm is None:
++                continue
++
++            sample = _read_stat(pid, tid)
++            if sample is None:
++                continue
++
++            total_ticks, core, prio = sample
++            key = (pid, tid)
++            ticks[key] = total_ticks
++
++            if elapsed is None or key not in _prev_ticks:
++                cpu = None
++            else:
++                cpu = (total_ticks - _prev_ticks[key]) / _HZ / elapsed * 100.0
++                # A thread whose accounting was reset can show a negative
++                # delta; clamp rather than print nonsense.
++                cpu = max(cpu, 0.0)
++
++            _accumulate(groups, host, procname, comm, cpu, core, prio)
++
++    _prev_time = now
++    _prev_ticks = ticks
++
++    pedals = []
++    others = []
++    for group in groups.values():
++        group['cpu'] = None if group['cpu'] is None else round(group['cpu'], 1)
++        group.pop('_busiest')
++        (pedals if group.pop('_pedal') else others).append(group)
++
++    return {
++        'pedals': pedals,
++        'others': others,
++        'header': _header(host, modhost_pid),
++    }
++
++
++def _accumulate(groups, host, procname, comm, cpu, core, prio):
++    """Fold one thread into its row.
++
++    ONE PEDAL IS TWO THREADS, not one. libjack gives every client both an RT
++    process thread (rt_priority 65 here, five below jackd's 70) and a plain
++    notification thread, and both are called eff_<n>. Reporting them
++    separately would list every pedal twice, once with its real cost and once
++    with a near-zero figure that invites the reader to wonder which is true.
++
++    So threads are folded into rows: pedals by instance, everything else by
++    process and thread name. That also collapses mod-host's dozen idle
++    housekeeping threads into a single line instead of a screen of zeroes.
++
++    The CPU figures are summed. Core and RT priority are taken from the
++    busiest thread in the group, which for a pedal is always the process
++    thread -- the notification thread does no work once the graph is running,
++    so the core shown is the core the DSP actually ran on.
++    """
++    match = _EFFECT_THREAD_RE.match(comm)
++
++    if match is not None:
++        # Group by instance id rather than by name so that two instances of the
++        # same plugin stay separate rows.
++        instance_id = int(match.group(1))
++        key = ('pedal', instance_id)
++    else:
++        key = ('other', procname, comm)
++
++    group = groups.get(key)
++    if group is None:
++        group = groups[key] = {
++            '_pedal': match is not None,
++            'proc': procname,
++            'comm': comm,
++            'cpu': None,
++            'core': core,
++            'prio': prio,
++            'threads': 0,
++            '_busiest': -1.0,
++            'instance': None,
++            'uri': None,
++            'name': None,
++        }
++        if match is not None:
++            # A thread named eff_<n> whose instance mod-ui no longer knows
++            # about is a pedal caught mid-removal, or one added by something
++            # other than the UI. Keep the row under its thread name rather than
++            # dropping it and under-reporting the total.
++            pluginData = host.plugins.get(instance_id, None)
++            if pluginData is not None:
++                group['instance'] = pluginData['instance']
++                group['uri'] = pluginData['uri']
++                group['name'] = _plugin_name(pluginData['uri'])
++
++    group['threads'] += 1
++
++    if cpu is None:
++        return
++
++    # Compare against the busiest thread seen so far, NOT against group['cpu'],
++    # which is a running sum: mod-host's housekeeping group has a dozen threads,
++    # and once the sum exceeds any individual thread the comparison would stop
++    # tracking the real maximum.
++    if cpu > group['_busiest']:
++        group['_busiest'] = cpu
++        group['core'] = core
++        group['prio'] = prio
++
++    group['cpu'] = cpu if group['cpu'] is None else group['cpu'] + cpu
++
++
++def _header(host, modhost_pid):
++    try:
++        jackdata = get_jack_data(False)
++        dsp = round(jackdata['cpuLoad'], 1)
++        xruns = jackdata['xruns']
++    except Exception:
++        dsp = None
++        xruns = None
++
++    try:
++        # Returns the string "??" if /proc/meminfo could not be opened, so this
++        # has to survive a ValueError as well as an I/O failure.
++        ram = float(host.get_free_memory_value())
++    except Exception:
++        ram = None
++
++    return {
++        'dsp': dsp,
++        'xruns': xruns,
++        'ram': ram,
++        'modhostRss': _read_rss_mb(modhost_pid) if modhost_pid is not None else None,
++        'cores': os.cpu_count(),
++    }
+diff --git a/mod/webserver.py b/mod/webserver.py
+index c3ad000..336fdad 100644
+--- a/mod/webserver.py
++++ b/mod/webserver.py
+@@ -46,6 +46,7 @@ from mod import (
+     get_hardware_descriptor, get_unique_name, os_sync, symbolify,
+ )
+ from mod.bank import list_banks, save_banks, remove_pedalboard_from_banks
++from mod.procstats import collect as collect_proc_stats
+ from mod.session import SESSION
+ from modtools.utils import (
+     kPedalboardInfoUserOnly, kPedalboardInfoFactoryOnly, kPedalboardInfoBoth,
+@@ -1977,6 +1978,17 @@ class ResetXruns(JsonRequestHandler):
+         reset_xruns()
+         self.write(True)
+ 
++class PluginStats(JsonRequestHandler):
++    """Per-pedal CPU cost and core placement, for the pedal CPU window.
++
++    Polled by the browser once a second, and only while that window is open.
++    Deliberately not pushed alongside the "stats" websocket message: this walks
++    /proc/<pid>/task for three processes, and there is no reason to pay for that
++    on an RT box when nobody is looking at the result.
++    """
++    def get(self):
++        self.write(collect_proc_stats(SESSION.host))
++
+ class SwitchCpuFreq(JsonRequestHandler):
+     def post(self):
+         with open("/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies", 'r') as fh:
+@@ -2386,6 +2398,7 @@ application = web.Application(
+             (r"/truebypass/(Left|Right)/(true|false)", TrueBypass),
+             (r"/set_buffersize/(128|256)", SetBufferSize),
+             (r"/reset_xruns/", ResetXruns),
++            (r"/plugin_stats/", PluginStats),
+             (r"/switch_cpu_freq/", SwitchCpuFreq),
+ 
+             (r"/save_user_id/", SaveUserId),

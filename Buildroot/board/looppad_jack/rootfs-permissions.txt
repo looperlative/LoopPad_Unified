@@ -2,3 +2,16 @@
 /root                  d  700  0  0  -  -  -  -  -
 /usr/bin/rpi-eeprom-apply  f  755  0  0  -  -  -  -  -
 /usr/bin/findmnt           f  755  0  0  -  -  -  -  -
+/usr/bin/midi-usb-watchdog f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-mode      f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-parts     f  755  0  0  -  -  -  -  -
+/etc/init.d/S04migrate     f  755  0  0  -  -  -  -  -
+/etc/init.d/S90pusalp1     f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-commit    f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-rollback  f  755  0  0  -  -  -  -  -
+/etc/init.d/S71usbwatch   f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-usbwatch  f  755  0  0  -  -  -  -  -
+/usr/bin/looppad-upgrade   f  755  0  0  -  -  -  -  -
+/usr/lib/looppad           d  755  0  0  -  -  -  -  -
+/usr/lib/looppad/stick.sh  f  644  0  0  -  -  -  -  -
+/etc/init.d/S64datalv2     f  755  0  0  -  -  -  -  -

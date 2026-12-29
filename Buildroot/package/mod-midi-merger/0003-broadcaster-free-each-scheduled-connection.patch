@@ -1,0 +1,36 @@
+From: LoopPad_Jack
+Subject: [PATCH] broadcaster: free each scheduled connection, not the last NULL
+
+handle_scheduled_connections() drains a queue of port names, each one malloc'd
+by next(). The merger frees each in turn, as the last statement inside the loop.
+The broadcaster - otherwise a near-copy of the same file - has the free() one
+line further down, outside the loop:
+
+      while ((source = next(mm->ports_to_connect)) != NULL) {
+        ...
+      }
+      free(source);
+
+By then `source` is the NULL that ended the loop, so the call is a harmless
+free(NULL) and every name actually dequeued is leaked. next() allocates
+sizeof(port_name_t) + jack_port_name_size() regardless of the name's length,
+so that is about 320 bytes per port-registration event, for the life of the
+process.
+
+It goes unnoticed on a desktop, where ports register at startup and then stop.
+This is a boot service on a box where controllers are plugged and unplugged all
+evening, and every one of those events registers several ports.
+
+diff -ru a3/src/midi-broadcaster.c b3/src/midi-broadcaster.c
+--- a/src/midi-broadcaster.c	2026-08-21 23:15:01.645339333 -0700
++++ b/src/midi-broadcaster.c	2026-08-21 23:15:01.677548335 -0700
+@@ -86,8 +86,8 @@
+       fprintf(stderr, "Could not connect port.\n");
+       break;
+     }
++    free(source);
+   }
+-  free(source);
+ }
+ 
+ 

@@ -1,0 +1,433 @@
+From: LoopPad_Jack
+Subject: [PATCH] effects: let a plugin address one MIDI device by name
+
+A plugin MIDI OUTPUT port whose symbol is "midi_out_<tag>" is now connected
+directly to the one hardware MIDI playback port whose JACK alias carries <tag>,
+and to nothing else. "midi_out_apc" finds "alsa_pcm:APC-mini-mk2/midi_capture_1".
+
+WHY THIS IS NEEDED AT ALL. Aggregated mode - which 0d4f66f made the only mode,
+because separated mode does not survive a pedalboard load - gives a pedalboard
+no per-device MIDI ports. The only MIDI destination an author can draw a cable
+to is "All MIDI Out", which is mod-midi-broadcaster, which fans its input out to
+EVERY physical MIDI input on the box. There is no way to say "this stream is for
+that device", and for a plugin driving a control surface that is exactly what
+needs saying.
+
+WHAT IT COST. lv2lp1 drives an Akai APC mini mk2 from midi_out_apc, cabled to
+All MIDI Out for want of anything better. Its ~72-note grid refresh went to nine
+hardware ports - four Morningstar DIN outs at 31.25 kbaud, three SINCO, and both
+APC cables. The APC's two output substreams showed Tx counters 121 bytes apart,
+so the device was parsing the whole stream twice, once per cable. After some
+hours it stopped draining its USB bulk OUT endpoint: rawmidi buffer full at
+Avail 0, Tx frozen, no USB error logged at all. Only a replug cleared it.
+Meanwhile 72 x 9 = 648 events per burst went through jack2's single 500-cell
+ALSA sequencer output pool, which dropped 5588 of them - indiscriminately, so
+the healthy devices lost events too.
+
+FIRST MATCH ONLY, DELIBERATELY. A USB MIDI device commonly exposes several
+cables on one endpoint; the mk2 has "Control" and "Notes". pusalp1 - the ALSA
+build of the same LP1 code, which does not have this bug - opens the first
+subdevice whose name contains "APC" and writes only there. This is that
+behaviour expressed as a JACK connection.
+
+WHY THE ALIAS AND NOT THE NAME. A seq-bridge port is called
+"system:midi_playback_N" where N is assigned in registration order. Replug the
+APC and it comes back as a different N - observed going from 12/13 to 14/15
+across a single unbind/bind. The alias is where the ALSA bridge puts the device
+name, so the alias is the only stable handle.
+
+THE SYMBOL CARRIES THE INTENT, not a config file. It lives in the plugin's own
+TTL, it is visible to anyone reading the port list, and it needs nothing set up
+on the device. The matching half - stopping the broadcaster attaching to the
+same device - cannot work that way, because that client cannot see plugin port
+symbols; it reads /etc/looppad-midi-owned instead. See
+package/mod-midi-merger/0004-broadcaster-keep-off-devices-a-plugin-already-owns.
+
+PortRegistration() had to be opened up for this. It returned immediately when
+aggregated MIDI was on, which on this image is always, so the hotplug path was
+dead code here. It now also lets hardware PLAYBACK ports through - capture ports
+still bail out under aggregation exactly as before - and re-runs the targeted
+scan when one appears. The scan is idempotent (jack_connect returns EEXIST) and
+re-picks the first cable, so a device whose cables both register at once still
+ends up with one connection.
+
+It also gains a NULL check on jack_port_by_id(). The port can be gone again
+between the notification and the lookup, which is precisely what happens while a
+device is being replugged - the moment this callback exists to handle. Upstream
+dereferences it unchecked. mod-midi-merger's 0002 patch fixed the same bug in
+the same shape of code.
+
+--- a/src/effects.c	2026-09-01 08:01:01.907513348 -0700
++++ b/src/effects.c	2026-09-01 08:48:14.009835764 -0700
+@@ -703,6 +703,18 @@
+     struct list_head siblings;
+ } raw_midi_port_item;
+ 
++/* A plugin MIDI output port that belongs to one named piece of hardware rather
++   than to the bus as a whole - see the comment where the list is scanned in
++   effects_add(). The tag is the part of the port symbol after "midi_out_", and
++   it is matched case-insensitively against the JACK aliases of the hardware
++   playback ports, so "midi_out_apc" claims "alsa_pcm:APC-mini-mk2/midi_capture_1". */
++typedef struct TARGETED_MIDI_PORT_ITEM {
++    int instance;
++    jack_port_t* jack_port;
++    char tag[MAX_CHAR_BUF_SIZE+1];
++    struct list_head siblings;
++} targeted_midi_port_item;
++
+ 
+ /*
+ ************************************************************************************************************************
+@@ -744,6 +756,10 @@
+ static struct list_head g_raw_midi_port_list;
+ static pthread_mutex_t  g_raw_midi_port_mutex;
+ 
++/* device-targeted plugin MIDI output ports */
++static struct list_head g_targeted_midi_port_list;
++static pthread_mutex_t  g_targeted_midi_port_mutex;
++
+ /* Jack */
+ static jack_client_t *g_jack_global_client;
+ static jack_nframes_t g_sample_rate, g_max_allowed_midi_delta;
+@@ -1105,21 +1121,155 @@
+     }
+ }
+ 
++/* Port aliases and device tags are ASCII, so fold the case by hand rather than
++   drag in <ctype.h> and whatever locale it is running under. */
++static char LowerAscii(char c)
++{
++    return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
++}
++
++/* strcasestr() is a GNU extension; spell it out rather than depend on the build
++   defining _GNU_SOURCE. Tags and port aliases are both short, so the naive scan
++   is fine and it only runs on hotplug and instantiation. */
++static const char* StrCaseStr(const char *haystack, const char *needle)
++{
++    if (*needle == '\0')
++        return haystack;
++
++    for (; *haystack != '\0'; ++haystack)
++    {
++        const char *h = haystack, *n = needle;
++
++        while (*h != '\0' && *n != '\0' && LowerAscii(*h) == LowerAscii(*n))
++        {
++            ++h;
++            ++n;
++        }
++
++        if (*n == '\0')
++            return haystack;
++    }
++
++    return NULL;
++}
++
++/* Does this hardware port carry the given device tag in one of its aliases?
++   The JACK name of a seq-bridge port is "system:midi_playback_N", where N is
++   assigned in registration order and CHANGES when a device is replugged - so the
++   name is useless for identifying hardware and the alias is what we match. */
++static bool PortAliasMatchesTag(const char *portname, const char *tag)
++{
++    jack_port_t* const port = jack_port_by_name(g_jack_global_client, portname);
++
++    if (port == NULL)
++        return false;
++
++    /* 320 is jack_port_name_size() on jack2, and the same figure mod-midi-merger
++       uses for this call. It is not exposed as a compile-time constant. */
++    char alias_buf[2][320];
++    char *aliases[2] = { alias_buf[0], alias_buf[1] };
++    alias_buf[0][0] = alias_buf[1][0] = '\0';
++
++    const int count = jack_port_get_aliases(port, aliases);
++
++    for (int i = 0; i < count; ++i)
++    {
++        if (StrCaseStr(aliases[i], tag) != NULL)
++            return true;
++    }
++
++    return false;
++}
++
++/* Connect a device-targeted plugin output to the ONE hardware MIDI playback port
++   that carries its tag, and to nothing else.
++
++   Deliberately the first match only. A USB MIDI device commonly exposes several
++   cables on a single endpoint - the APC mini mk2 has two, "Control" and "Notes" -
++   and sending the same stream down both means the device parses everything twice.
++   pusalp1 opens the first matching subdevice and writes only there; this is that
++   behaviour, expressed as a JACK connection.
++
++   Idempotent: jack_connect() on an existing connection returns EEXIST, so this can
++   be re-run on every hotplug without bookkeeping.
++
++   Returns true if the hardware was found, which is not the same as "connected" -
++   see the retry loop on the hotplug path for why the caller needs to know. */
++static bool ConnectTargetedMidiPort(const targeted_midi_port_item *item)
++{
++    if (g_jack_global_client == NULL)
++        return false;
++
++    const char** const hwports = jack_get_ports(g_jack_global_client, "",
++                                                JACK_DEFAULT_MIDI_TYPE,
++                                                JackPortIsTerminal|JackPortIsPhysical|JackPortIsInput);
++    if (hwports == NULL)
++        return false;
++
++    const char* const ourportname = jack_port_name(item->jack_port);
++    bool found = false;
++
++    for (int i = 0; hwports[i] != NULL; ++i)
++    {
++        if (! PortAliasMatchesTag(hwports[i], item->tag))
++            continue;
++
++        jack_connect(g_jack_global_client, ourportname, hwports[i]);
++        found = true;
++        break;
++    }
++
++    jack_free(hwports);
++    return found;
++}
++
+ static void PortRegistration(jack_port_id_t port_id, int reg, void* data)
+ {
+-    if (g_aggregated_midi_enabled || reg == 0)
++    if (reg == 0)
+         return;
+ 
+-    /* port flags to connect to */
+-    static const int target_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsOutput;
++    /* Hardware capture ports, for upstream's separated-mode auto-connect. */
++    static const int capture_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsOutput;
++    /* Hardware playback ports, for device-targeted plugin outputs. These matter in
++       AGGREGATED mode too: a targeted port is precisely the thing aggregated mode
++       does not route, which is the whole point of it. */
++    static const int playback_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsInput;
+ 
+     const jack_port_t* const port = jack_port_by_id(g_jack_global_client, port_id);
+ 
+-    if ((jack_port_flags(port) & target_port_flags) != target_port_flags)
++    /* jack_port_by_id() returns NULL for a port that has already gone away again -
++       a real possibility on a device that is being replugged, which is exactly when
++       this callback fires. Upstream dereferences it unchecked. */
++    if (port == NULL)
+         return;
+     if (strcmp(jack_port_type(port), JACK_DEFAULT_MIDI_TYPE) != 0)
+         return;
+ 
++    const int port_flags = jack_port_flags(port);
++
++    if ((port_flags & capture_port_flags) == capture_port_flags)
++    {
++        if (g_aggregated_midi_enabled)
++            return;
++    }
++    else if ((port_flags & playback_port_flags) == playback_port_flags)
++    {
++        /* Nothing to reconnect if no plugin has claimed a device. Checked here
++           rather than in the handler so the boot-time burst of port
++           registrations - fifteen of them on this box, all before any plugin is
++           instantiated - does not consume postponed-event slots for nothing. */
++        pthread_mutex_lock(&g_targeted_midi_port_mutex);
++        const bool have_targets = ! list_empty(&g_targeted_midi_port_list);
++        pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++
++        if (! have_targets)
++            return;
++    }
++    else
++    {
++        return;
++    }
++
+     postponed_event_list_data* const posteventptr = rtsafe_memory_pool_allocate_atomic(g_rtsafe_mem_pool);
+ 
+     if (posteventptr == NULL)
+@@ -1385,10 +1535,52 @@
+                 const jack_port_t *const port = jack_port_by_id(g_jack_global_client, port_id);
+ 
+                 if (port != NULL) {
++                    struct list_head *it3;
++
++                    if (jack_port_flags(port) & JackPortIsInput)
++                    {
++                        /* A hardware MIDI PLAYBACK port appeared. Re-run the scan for
++                           every device-targeted plugin output: it is idempotent and it
++                           re-picks the first matching cable, so a device that comes back
++                           with both its cables at once still gets connected to one.
++
++                           THE RETRY IS NOT DEFENSIVE PADDING. jack2's ALSA bridge calls
++                           jack_port_register() and only THEN jack_port_set_alias()
++                           (alsa_seqmidi.c:639, then :644), and this notification comes
++                           out of the register. The alias is the only stable handle on a
++                           device - the port NAME is system:midi_playback_N, renumbered on
++                           every replug - so a single scan here reliably matches nothing.
++                           Observed: a USB reset of the APC brought its ports straight
++                           back with correct aliases, and the grid stayed dark because
++                           mod-host had already looked.
++
++                           Bounded at half a second and it stops the moment every targeted
++                           port has found its hardware, which in practice is the first or
++                           second pass. The full 500 ms is only spent when a targeted
++                           device is genuinely absent, and only on a hotplug. */
++                        for (int attempt = 0; attempt < 20; ++attempt)
++                        {
++                            bool all_found = true;
++
++                            pthread_mutex_lock(&g_targeted_midi_port_mutex);
++                            list_for_each(it3, &g_targeted_midi_port_list)
++                            {
++                                if (! ConnectTargetedMidiPort(list_entry(it3, targeted_midi_port_item, siblings)))
++                                    all_found = false;
++                            }
++                            pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++
++                            if (all_found)
++                                break;
++
++                            usleep(25000);
++                        }
++                        break;
++                    }
++
+                     if (g_midi_in_port != NULL)
+                         jack_connect(g_jack_global_client, jack_port_name(port), jack_port_name(g_midi_in_port));
+ 
+-                    struct list_head *it3;
+                     pthread_mutex_lock(&g_raw_midi_port_mutex);
+                     list_for_each(it3, &g_raw_midi_port_list)
+                     {
+@@ -4104,6 +4296,7 @@
+ 
+     INIT_LIST_HEAD(&g_rtsafe_list);
+     INIT_LIST_HEAD(&g_raw_midi_port_list);
++    INIT_LIST_HEAD(&g_targeted_midi_port_list);
+ 
+     if (!rtsafe_memory_pool_create(&g_rtsafe_mem_pool, "mod-host", sizeof(postponed_event_list_data),
+                                    MAX_POSTPONED_EVENTS))
+@@ -4122,6 +4315,7 @@
+ 
+     pthread_mutex_init(&g_rtsafe_mutex, &mutex_atts);
+     pthread_mutex_init(&g_raw_midi_port_mutex, &mutex_atts);
++    pthread_mutex_init(&g_targeted_midi_port_mutex, &mutex_atts);
+     pthread_mutex_init(&g_midi_learning_mutex, &mutex_atts);
+ #ifdef MOD_HMI_BUILD
+     pthread_mutex_init(&g_hmi_mutex, &mutex_atts);
+@@ -4728,6 +4922,7 @@
+     sem_destroy(&g_postevents_semaphore);
+     pthread_mutex_destroy(&g_rtsafe_mutex);
+     pthread_mutex_destroy(&g_raw_midi_port_mutex);
++    pthread_mutex_destroy(&g_targeted_midi_port_mutex);
+     pthread_mutex_destroy(&g_midi_learning_mutex);
+ #ifdef MOD_HMI_BUILD
+     pthread_mutex_destroy(&g_hmi_mutex);
+@@ -5296,6 +5491,38 @@
+             if (lilv_port_is_a(plugin, lilv_port, g_lilv_nodes.input)) input_event_ports_count++;
+             else if (lilv_port_is_a(plugin, lilv_port, g_lilv_nodes.output)) output_event_ports_count++;
+ 
++            /* A MIDI OUTPUT port whose symbol is "midi_out_<tag>" is device-targeted:
++               it is addressed at one named piece of hardware, not at the bus.
++
++               This is the escape hatch aggregated mode needs. Aggregated mode gives a
++               pedalboard no per-device MIDI ports at all - everything an author can
++               reach is "All MIDI Out", which is mod-midi-broadcaster, which fans its
++               input out to EVERY physical MIDI input on the box. For a plugin driving
++               one controller's LEDs that is wrong in both directions: the controller
++               gets the stream once per cable it exposes, and every unrelated device -
++               including 31.25 kbaud DIN outs - has to carry it too.
++
++               Separated mode would express this correctly and does not survive a
++               pedalboard load here, so the intent is carried by the port symbol
++               instead. It is self-describing, it lives in the plugin's own TTL, and
++               it needs no configuration on the device. */
++            if (port->flow == FLOW_OUTPUT && strncmp(port_name, "midi_out_", 9) == 0 && port_name[9] != '\0')
++            {
++                targeted_midi_port_item* const targetitemptr = malloc(sizeof(targeted_midi_port_item));
++
++                if (targetitemptr != NULL)
++                {
++                    targetitemptr->instance = instance;
++                    targetitemptr->jack_port = jack_port;
++                    strncpy(targetitemptr->tag, port_name + 9, MAX_CHAR_BUF_SIZE);
++                    targetitemptr->tag[MAX_CHAR_BUF_SIZE] = '\0';
++
++                    pthread_mutex_lock(&g_targeted_midi_port_mutex);
++                    list_add_tail(&targetitemptr->siblings, &g_targeted_midi_port_list);
++                    pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++                }
++            }
++
+             if (raw_midi_port == NULL && lilv_port_has_property(plugin, lilv_port, g_lilv_nodes.rawMIDIClockAccess))
+             {
+                 raw_midi_port_item* const portitemptr = malloc(sizeof(raw_midi_port_item));
+@@ -5638,6 +5865,22 @@
+         goto error;
+     }
+ 
++    {
++        /* Now that the client is activated its ports exist for the rest of the graph,
++           so the device-targeted outputs claimed above can be wired to their hardware.
++           Hotplug after this point is handled by PortRegistration(). */
++        struct list_head *it3;
++        pthread_mutex_lock(&g_targeted_midi_port_mutex);
++        list_for_each(it3, &g_targeted_midi_port_list)
++        {
++            targeted_midi_port_item* const targetitemptr = list_entry(it3, targeted_midi_port_item, siblings);
++
++            if (targetitemptr->instance == instance)
++                ConnectTargetedMidiPort(targetitemptr);
++        }
++        pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++    }
++
+     if (raw_midi_port != NULL)
+     {
+         const char *rawportname = jack_port_name(raw_midi_port);
+@@ -5948,6 +6191,18 @@
+             raw_midi_port_item *const portitemptr = list_entry(it, raw_midi_port_item, siblings);
+             free(portitemptr);
+         }
++
++        // device-targeted midi port list
++        INIT_LIST_HEAD(&queue);
++        pthread_mutex_lock(&g_targeted_midi_port_mutex);
++        list_splice_init(&g_targeted_midi_port_list, &queue);
++        pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++
++        list_for_each_safe(it, it2, &queue)
++        {
++            targeted_midi_port_item *const targetitemptr = list_entry(it, targeted_midi_port_item, siblings);
++            free(targetitemptr);
++        }
+     }
+     else
+     {
+@@ -5966,6 +6221,22 @@
+         }
+         pthread_mutex_unlock(&g_raw_midi_port_mutex);
+ 
++        /* No break here: a plugin can declare more than one midi_out_<tag> port, so
++           every entry for this instance has to go, not just the first. */
++        struct list_head *it2;
++        pthread_mutex_lock(&g_targeted_midi_port_mutex);
++        list_for_each_safe(it, it2, &g_targeted_midi_port_list)
++        {
++            targeted_midi_port_item *const targetitemptr = list_entry(it, targeted_midi_port_item, siblings);
++
++            if (targetitemptr->instance == effect_id)
++            {
++                list_del(it);
++                free(targetitemptr);
++            }
++        }
++        pthread_mutex_unlock(&g_targeted_midi_port_mutex);
++
+         pthread_mutex_lock(&g_midi_learning_mutex);
+         if (g_midi_learning != NULL && g_midi_learning->effect_id == effect_id)
+         {

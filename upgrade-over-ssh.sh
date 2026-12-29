@@ -66,13 +66,22 @@ probe=$(${SSH} '
     slot=$(cat /boot/slot.txt 2>/dev/null | tr -d "[:space:]")
     echo "ROOTDEV=${root}"
     echo "SLOT=${slot}"
-    for p in 2 3; do
+    # Partition map: p3 or p4 is slot B depending on the layout. Older images
+    # have no looppad-parts and always use the freshly flashed layout.
+    if command -v looppad-parts >/dev/null 2>&1; then
+        echo "SLOTA_DEV=$(looppad-parts SLOT_A)"
+        echo "SLOTB_DEV=$(looppad-parts SLOT_B)"
+    else
+        echo "SLOTA_DEV=/dev/mmcblk0p2"
+        echo "SLOTB_DEV=/dev/mmcblk0p3"
+    fi
+    for p in 2 3 4; do
         if mount | grep -q "^/dev/mmcblk0p${p} "; then echo "MOUNTED${p}=yes"; else echo "MOUNTED${p}=no"; fi
         echo "SIZE${p}=$(( $(cat /sys/class/block/mmcblk0p${p}/size) * 512 ))"
     done
 ') || die "cannot reach ${TARGET_HOST}"
 
-eval "$(echo "${probe}" | grep -E '^(ROOTDEV|SLOT|MOUNTED[23]|SIZE[23])=')"
+eval "$(echo "${probe}" | grep -E '^(ROOTDEV|SLOT|SLOT[AB]_DEV|MOUNTED[234]|SIZE[234])=/?[A-Za-z0-9/]*$')"
 
 case "${SLOT:-}" in
     A|B) ;;
@@ -81,18 +90,20 @@ esac
 
 # Cross-check slot.txt against what the kernel actually booted. If these
 # disagree, something is inconsistent and guessing could overwrite the live fs.
-case "${SLOT}:${ROOTDEV}" in
-    A:/dev/mmcblk0p2|B:/dev/mmcblk0p3) ;;
-    *) die "slot.txt says ${SLOT} but the kernel booted ${ROOTDEV}.
-Refusing to guess which slot is live." ;;
+case "${SLOTA_DEV:-}:${SLOTB_DEV:-}" in
+    /dev/mmcblk0p[234]:/dev/mmcblk0p[234]) ;;
+    *) die "device reports an unusable partition map (A=${SLOTA_DEV:-?} B=${SLOTB_DEV:-?})" ;;
 esac
+if [ "${SLOT}" = "A" ]; then LIVE_DEV="${SLOTA_DEV}"; else LIVE_DEV="${SLOTB_DEV}"; fi
+[ "${ROOTDEV}" = "${LIVE_DEV}" ] || die "slot.txt says ${SLOT} (${LIVE_DEV}) but the kernel booted ${ROOTDEV}.
+Refusing to guess which slot is live."
 
 if [ "${SLOT}" = "A" ]; then
-    TARGET_SLOT=B; TARGET_PART=3
+    TARGET_SLOT=B; TARGET_DEV="${SLOTB_DEV}"
 else
-    TARGET_SLOT=A; TARGET_PART=2
+    TARGET_SLOT=A; TARGET_DEV="${SLOTA_DEV}"
 fi
-TARGET_DEV="/dev/mmcblk0p${TARGET_PART}"
+TARGET_PART="${TARGET_DEV#/dev/mmcblk0p}"
 
 # Hard safety interlocks.
 [ "${TARGET_DEV}" != "${ROOTDEV}" ] || die "target ${TARGET_DEV} is the running rootfs. Refusing."
@@ -119,6 +130,18 @@ confirm UPGRADE
 # --- Stream the rootfs into the inactive slot ------------------------------
 
 echo
+# On a card migrated from LoopPad_OS, slot A still holds LoopPad_OS and
+# /boot/legacy its boot files (rollback-sdcard.sh --legacy). Writing slot A
+# ends that: drop legacy/ first, so it can never boot the old kernel on the
+# new rootfs.
+if [ "${TARGET_SLOT}" = "A" ]; then
+    ${SSH} "[ -d /boot/legacy ] || exit 0
+            mount -o remount,rw /boot && rm -rf /boot/legacy && sync
+            mount -o remount,ro /boot
+            echo 'Slot A held LoopPad_OS; removed /boot/legacy (no more --legacy rollback).'" \
+        || die "could not remove /boot/legacy"
+fi
+
 echo "Writing rootfs to slot ${TARGET_SLOT} (${TARGET_DEV})..."
 LOCAL_MD5=$(md5sum "${ROOTFS}" | cut -d' ' -f1)
 
@@ -157,16 +180,29 @@ scp -q -O "${IMAGES}/slots/${TARGET_SLOT}/cmdline.txt" "${TARGET_HOST}:/boot/slo
 # board this unit is), owned by /etc/init.d/S06boardvariant. Copying the build's
 # copy would flip every Pisound back to the CS4270 overlay on each upgrade and
 # cost it a detect-and-reboot cycle. Same reasoning as slot.txt.
-scp -q -O "${IMAGES}/config.txt"                     "${TARGET_HOST}:/boot/config.txt"
+# Staged as config.txt.new and renamed into place LAST, after the slot's files
+# are in the boot root: until then the old config.txt boots the old slot. (On a
+# card migrated from LoopPad_OS it boots slots/B/ via os_prefix, which the new
+# config.txt does not have.)
+scp -q -O "${IMAGES}/config.txt"                     "${TARGET_HOST}:/boot/config.txt.new"
 
 echo "Activating slot ${TARGET_SLOT}..."
 ${SSH} "
     set -e
+    # Root partition from the device's own map, and pusa mode's kernel
+    # arguments carried over so the switch does not cost an extra reboot.
+    sed -i 's|root=/dev/mmcblk0p[0-9]*|root=${TARGET_DEV}|' /boot/slots/${TARGET_SLOT}/cmdline.txt
+    if grep -q 'isolcpus=3' /proc/cmdline && ! grep -q 'isolcpus=3' /boot/slots/${TARGET_SLOT}/cmdline.txt; then
+        sed -i '1s|[[:space:]]*\$| isolcpus=3 nohz_full=3 rcu_nocbs=3|' /boot/slots/${TARGET_SLOT}/cmdline.txt
+    fi
     cp /boot/slots/${TARGET_SLOT}/kernel8.img         /boot/kernel8.img
     cp /boot/slots/${TARGET_SLOT}/bcm2711-rpi-4-b.dtb /boot/bcm2711-rpi-4-b.dtb
     rm -rf /boot/overlays
     cp -r /boot/slots/${TARGET_SLOT}/overlays         /boot/overlays
     cp /boot/slots/${TARGET_SLOT}/cmdline.txt         /boot/cmdline.txt
+    sync
+    mv -f /boot/config.txt.new /boot/config.txt
+    sync
     echo ${TARGET_SLOT} > /boot/slot.txt
     sync
     mount -o remount,ro /boot

@@ -1,4 +1,9 @@
 /*
+ * Copyright 2026 - Robert Amstadt
+ *
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
  * pty plumbing and MOD HMI protocol framing.
  *
  * mod-ui expects its control surface on a serial port. Rather than patch it, we

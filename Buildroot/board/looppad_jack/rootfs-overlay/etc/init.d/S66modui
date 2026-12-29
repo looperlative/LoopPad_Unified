@@ -12,6 +12,7 @@
 
 PIDFILE="/run/mod-ui.pid"
 LOGFILE="/var/log/mod-ui.log"
+. /etc/looppad-cpus    # AUDIO_CPUS, ON_HOUSE_CPUS
 
 MODDIR="/data/mod"
 
@@ -76,6 +77,12 @@ export LV2_PATH="/usr/lib/lv2:${MODDIR}/lv2"
 
 case "$1" in
     start)
+        # pusa mode: pusalp1 owns the audio hardware and the pad, and none
+        # of the JACK/MOD stack runs. See /usr/bin/looppad-mode.
+        if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+            echo "mod-ui: pusa mode, not starting"
+            exit 0
+        fi
         if ! mountpoint -q /data; then
             echo "mod-ui: /data not mounted, not starting"
             exit 0
@@ -98,7 +105,7 @@ case "$1" in
         # Python app, so a traceback is the only useful diagnostic it has; an
         # empty log makes it undebuggable.
         start-stop-daemon -S -b -m -p "${PIDFILE}" \
-            -x /bin/sh -- -c "exec /usr/bin/mod-ui >> ${LOGFILE} 2>&1"
+            -x /bin/sh -- -c "exec ${ON_HOUSE_CPUS} /usr/bin/mod-ui >> ${LOGFILE} 2>&1"
 
         i=0
         while [ $i -lt 20 ] && [ ! -s "${PIDFILE}" ]; do

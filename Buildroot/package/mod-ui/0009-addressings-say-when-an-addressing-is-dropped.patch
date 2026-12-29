@@ -1,0 +1,45 @@
+From: LoopPad_Jack
+Subject: [PATCH] addressings: say when an addressing is dropped on load
+
+Addressings.load() skips any addressing whose actuator uri is not in the
+hardware descriptor, and says nothing:
+
+    # Continue if current actuator_uri is not part of the actual available actuators
+    if actuator_uri not in self.hw_actuators_uris and not is_cc and ...:
+        continue
+
+Nothing is logged, nothing reaches the browser, and the addressing is simply
+not there any more. Then save() writes the in-memory dict back over
+addressings.json, so the next save makes it permanent. One load plus one save
+and the binding is gone from the file with no record that it ever existed.
+
+THIS IS NOT HYPOTHETICAL. A Pisound box with the pad turned off in the settings
+page publishes 64 actuators, ids 16-79, and drops ids 0-15 from the descriptor.
+Loading an LP1 pedalboard there silently discards every pad addressing in it,
+and saving it - which mod-ui does on its own, for a screenshot - erases them.
+Working that out from the outside took reading Addressings.load(),
+Addressings.save() and write_descriptor() in padd, because the box's only
+observable behaviour was "the MIDI links are missing".
+
+padd.c's write_descriptor() and Buildroot/README.md both already warn that
+actuator ids must never shift, precisely because of this code path. The code
+itself is the one place that stays quiet about it.
+
+The CC and CV branches of the same class already log this exact condition
+("Can't load addressing for unavailable hardware '%s'"). This makes the HMI
+branch say so too, and names the pedalboard so the message is actionable when
+it scrolls past during a load.
+
+--- a/mod/addressings.py
++++ b/mod/addressings.py
+@@ -342,6 +342,10 @@
+
+             # Continue if current actuator_uri is not part of the actual available actuators (hardware, virtual bpm, cc or cv)
+             if actuator_uri not in self.hw_actuators_uris and not is_cc and actuator_uri != kBpmURI and not is_cv:
++                # Not an error - a pedalboard authored on another box legitimately carries
++                # actuators this one does not have. But the next save drops it from the
++                # file for good, so it must not happen quietly.
++                print("NOTE: dropping addressing for actuator '%s', not in this device's hardware descriptor (%s)" % (actuator_uri, bundlepath))
+                 continue
+
+             # Add addressed plugin cv port since it's not a hardware but pedalboard setup

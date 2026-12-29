@@ -1,0 +1,17 @@
+# MIDI devices that belong to one plugin, and that mod-midi-broadcaster
+# ("All MIDI Out") must therefore never attach to. One case-insensitive
+# substring per line, matched against the JACK port alias the ALSA sequencer
+# bridge builds from the device name - so "APC" matches
+# "alsa_pcm:APC-mini-mk2/midi_capture_1". Blank lines and '#' comments ignored.
+#
+# This is the second half of a pair. mod-host connects a plugin output port
+# named midi_out_<tag> directly to the hardware whose alias carries <tag>
+# (board/looppad_jack/patches/mod-host/0011-*). Without this file the
+# broadcaster would keep attaching to the same device as well, and it would
+# receive the stream twice - once per cable it exposes - plus everything else
+# the pedalboard sends to All MIDI Out.
+#
+# The Akai APC mini mk2 is driven by lv2lp1's midi_out_apc port. Sending it the
+# full LED stream on both its cables wedged its USB output endpoint after a few
+# hours: the rawmidi buffer filled, Tx froze, and only a USB reset cleared it.
+APC

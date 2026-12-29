@@ -1,0 +1,27 @@
+#!/bin/sh
+# Watch for the USB sticks this OS acts on - see /usr/bin/looppad-usbwatch: the
+# upgrade stick (to another unified release, either way) and, on a card
+# migrated from LoopPad_OS, the rollback stick. Both modes: a broken pusa or
+# jack setup is exactly when the owner needs one.
+
+PIDFILE=/run/looppad-usbwatch.pid
+
+case "$1" in
+    start)
+        # lpupgrade drives the pads and checks signatures for both sticks.
+        [ -x /usr/libexec/lpupgrade ] || exit 0
+        start-stop-daemon -S -b -m -p "${PIDFILE}" -x /usr/bin/looppad-usbwatch
+        ;;
+    stop)
+        start-stop-daemon -K -p "${PIDFILE}" 2>/dev/null
+        rm -f "${PIDFILE}"
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac

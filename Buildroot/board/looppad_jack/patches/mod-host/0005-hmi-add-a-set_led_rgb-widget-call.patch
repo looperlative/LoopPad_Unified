@@ -1,0 +1,180 @@
+From: LoopPad_Jack <bob@amstadt.com>
+Date: Tue, 11 Aug 2026 19:05:00 -0700
+Subject: [PATCH] hmi: add a set_led_rgb widget call
+
+LV2_HMI_LED_Colour has eight entries, and the two calls that take one are
+either/or: set_led_with_blink carries blinking, set_led_with_brightness carries
+brightness, and a widget gets one or the other.
+
+That is not enough for the LP1's LED scheme, which says two things at once --
+hue for track state, brightness for whether the track is selected -- and blinks
+three of the states on top. Reproducing it needs arbitrary RGB and a blink time
+in the same call.
+
+So append set_led_rgb to LV2_HMI_WidgetControl, guarded by size the way MOD
+themselves added popup_message: LV2_HMI_WIDGETCONTROL_SIZE_SET_LED_RGB, checked
+against the struct's own size field, which effects.c already fills from
+sizeof(g_hmi_wc). Appending keeps the ABI, so a plugin built against the older
+header still works and a plugin built against this one still loads on stock MOD
+firmware, where it sees the smaller size and falls back to the palette.
+
+The wire side gains sys_serial_event_type_led_rgb, deliberately 0x80 + 'R':
+every upstream code is lower case, so an upper-case one cannot collide with a
+future addition in either direction.
+
+THE MATCHING CASE IN sys_serial_read()'S WHITELIST IS LOAD-BEARING. Without it,
+a reader that does not know the code takes the default branch, which advances
+the ring tail by exactly one byte -- into the middle of a frame. Nothing after
+that decodes and only restarting the reader clears it. That is why this hunk and
+padd's vendored copy of sys_host.h must land together; see
+package/looppad-pad/src/modhost/README.
+
+Verified: src/effects.c compiles warning-free with no macro, with
+MOD_HMI_ENABLED, and with __MOD_DEVICES__.
+
+Upstream-Status: Inappropriate [device-specific]
+
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -898,6 +898,11 @@
+                                    LV2_HMI_Popup_Style style,
+                                    const char* title,
+                                    const char* text);
++static void HMIWidgetsSetLedRGB(LV2_HMI_WidgetControl_Handle handle,
++                                LV2_HMI_Addressing addressing,
++                                uint8_t r, uint8_t g, uint8_t b,
++                                int on_blink_time,
++                                int off_blink_time);
+ #endif
+ static char *GetLicenseFile(MOD_License_Handle handle, const char *license_uri);
+ static int LogPrintf(LV2_Log_Handle handle, LV2_URID type, const char *fmt, ...);
+@@ -3316,6 +3321,58 @@
+     pthread_mutex_unlock(&g_hmi_mutex);
+ }
+ 
++/* LoopPad_Jack addition; see LV2_HMI_WidgetControl::set_led_rgb in lv2-hmi.h. */
++static void HMIWidgetsSetLedRGB(LV2_HMI_WidgetControl_Handle handle,
++                                LV2_HMI_Addressing addressing_ptr,
++                                uint8_t r, uint8_t g, uint8_t b,
++                                int on_blink_time,
++                                int off_blink_time)
++{
++    if (handle == NULL || addressing_ptr == NULL || g_hmi_data == NULL) {
++        return;
++    }
++
++    const hmi_addressing_t *addressing = (const hmi_addressing_t*)addressing_ptr;
++
++    const int assignment_id = addressing->actuator_id;
++    const uint8_t page = addressing->page;
++    const uint8_t subpage = addressing->subpage;
++
++    if (g_verbose_debug) {
++        printf("DEBUG: HMIWidgetsSetLedRGB %i: %i %i %i %i %i\n",
++               assignment_id, r, g, b, on_blink_time, off_blink_time);
++        fflush(stdout);
++    }
++
++    /* Same clamping as HMIWidgetsSetLedWithBlink, so the two agree on what a
++     * blink time means. */
++    if (on_blink_time < 0)
++    {
++        if (on_blink_time < LV2_HMI_LED_Blink_Fast)
++            on_blink_time = LV2_HMI_LED_Blink_Fast;
++        off_blink_time = 0;
++    }
++    else
++    {
++        if (on_blink_time > 5000)
++            on_blink_time = 5000;
++
++        if (off_blink_time < 0)
++            off_blink_time = 0;
++        else if (off_blink_time > 5000)
++            off_blink_time = 5000;
++    }
++
++    char msg[48];
++    snprintf(msg, sizeof(msg), "%i %i %i %i %i %i",
++             assignment_id, r, g, b, on_blink_time, off_blink_time);
++    msg[sizeof(msg)-1] = '\0';
++
++    pthread_mutex_lock(&g_hmi_mutex);
++    sys_serial_write(&g_hmi_data->server, sys_serial_event_type_led_rgb, page, subpage, msg);
++    pthread_mutex_unlock(&g_hmi_mutex);
++}
++
+ static void HMIWidgetsSetLedWithBrightness(LV2_HMI_WidgetControl_Handle handle,
+                                            LV2_HMI_Addressing addressing_ptr,
+                                            LV2_HMI_LED_Colour led_color,
+@@ -4317,6 +4374,7 @@
+     g_hmi_wc.set_unit                = HMIWidgetsSetUnit;
+     g_hmi_wc.set_indicator           = HMIWidgetsSetIndicator;
+     g_hmi_wc.popup_message           = HMIWidgetsPopupMessage;
++    g_hmi_wc.set_led_rgb             = HMIWidgetsSetLedRGB;
+ 
+     if (client != NULL)
+     {
+--- a/src/sys_host.h
++++ b/src/sys_host.h
+@@ -33,6 +33,9 @@
+     sys_serial_event_type_unit = 0x80 + 'u',
+     sys_serial_event_type_widget_indicator = 0x80 + 'i',
+     sys_serial_event_type_popup = 0x80 + 'p',
++    // LoopPad_Jack addition, see LV2_HMI_WidgetControl::set_led_rgb.
++    // Upper case so it cannot collide with a future upstream lower-case code.
++    sys_serial_event_type_led_rgb = 0x80 + 'R',
+     // server -> client
+     sys_serial_event_type_compressor_mode = 0x80 + 'm',
+     sys_serial_event_type_compressor_release = 0x80 + 'r',
+@@ -185,6 +188,7 @@
+     case sys_serial_event_type_unit:
+     case sys_serial_event_type_widget_indicator:
+     case sys_serial_event_type_popup:
++    case sys_serial_event_type_led_rgb:
+         break;
+ #else
+     case sys_serial_event_type_compressor_mode:
+--- a/src/lv2/lv2-hmi.h
++++ b/src/lv2/lv2-hmi.h
+@@ -198,6 +198,11 @@
+ #define LV2_HMI_WIDGETCONTROL_SIZE_POPUP_MESSAGE (LV2_HMI_WIDGETCONTROL_SIZE_BASE + sizeof(void*))
+ 
+ /**
++ * Size check for LV2_HMI_WidgetControl::set_led_rgb call.
++ */
++#define LV2_HMI_WIDGETCONTROL_SIZE_SET_LED_RGB (LV2_HMI_WIDGETCONTROL_SIZE_POPUP_MESSAGE + sizeof(void*))
++
++/**
+  * On instantiation, host must supply LV2_HMI__WidgetControl feature.
+  * LV2_Feature::data must be pointer to LV2_HMI_WidgetControl.
+  */
+@@ -275,6 +280,28 @@
+                           const char* title,
+                           const char* message);
+ 
++    /**
++     * Set the LED to an arbitrary 8-bit RGB colour, with optional blink timing
++     * in milliseconds from 0 to 5000, as for set_led_with_blink.
++     *
++     * This is a LoopPad_Jack addition, not part of MOD's own extension. It
++     * exists because LV2_HMI_LED_Colour has eight entries and no brightness
++     * dimension that can be combined with blinking, which is not enough for a
++     * surface whose colour scheme carries two things at once -- state as hue
++     * and selection as brightness.
++     *
++     * A host that does not offer it reports a smaller @a size, and the plugin
++     * is expected to fall back to set_led_with_blink with whichever palette
++     * entry is nearest.
++     *
++     * @note This function must only be used if size >= LV2_HMI_WIDGETCONTROL_SIZE_SET_LED_RGB
++     */
++    void (*set_led_rgb)(LV2_HMI_WidgetControl_Handle handle,
++                        LV2_HMI_Addressing addressing,
++                        uint8_t r, uint8_t g, uint8_t b,
++                        int on_blink_time,
++                        int off_blink_time);
++
+ } LV2_HMI_WidgetControl;
+ 
+ #ifdef __cplusplus

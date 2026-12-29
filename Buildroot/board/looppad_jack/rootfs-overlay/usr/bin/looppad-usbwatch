@@ -1,0 +1,77 @@
+#!/bin/sh
+# looppad-usbwatch - act on the USB sticks this OS understands, as they go in.
+# Started by S71usbwatch, in both modes: a broken pusa or jack setup is exactly
+# when the owner needs a stick to work.
+#
+#   looppad-rollback/ROLLBACK-TO-LOOPPAD-OS.txt   -> looppad-rollback
+#       (only on a card migrated from LoopPad_OS that still has it: /boot/legacy)
+#   looppad-upgrade/manifest.txt                  -> looppad-upgrade
+#       (which does nothing when the stick holds the running release)
+#
+# Each stick is looked at once, as it is plugged in (or at boot, if it was left
+# in). On a probation boot, only once looppad-commit has committed it.
+#
+# Any USB disk may be the stick (see /usr/lib/looppad/stick.sh), and pusalp1
+# may hold it mounted read-write at /tmp/mnt: a mount that exists is used, and
+# a mount that fails is retried for ~20 s.
+
+. /usr/lib/looppad/stick.sh
+
+MNT=/tmp/looppad-usb
+ROLLBACK_TRIGGER="looppad-rollback/ROLLBACK-TO-LOOPPAD-OS.txt"
+
+# One USB disk, as it appears: 0 = handled, or nothing for us on it; 2 = could
+# not look yet.
+handle_disk() {
+    r=0
+    for dev in $(disk_devs "$1"); do
+        mp=$(dev_mount "${dev}" "${MNT}") || { r=2; continue; }
+        # Ours to undo only if we made it.
+        [ "${mp}" = "${MNT}" ] && OURS=1 || OURS=0
+        if [ -f /boot/legacy/config.txt ] && [ -f "${mp}/${ROLLBACK_TRIGGER}" ]; then
+            [ "${OURS}" = 1 ] && umount "${MNT}" 2>/dev/null
+            /usr/bin/looppad-rollback "$1"
+            return 0
+        elif [ -f "${mp}/looppad-upgrade/manifest.txt" ]; then
+            /usr/bin/looppad-upgrade "${mp}/looppad-upgrade"
+            [ "${OURS}" = 1 ] && umount "${MNT}" 2>/dev/null
+            return 0
+        fi
+        [ "${OURS}" = 1 ] && umount "${MNT}" 2>/dev/null
+    done
+    return "${r}"
+}
+
+# On probation (32 -> 64 or 64 -> 64) the stick that started it may well still
+# be in, and the boot is looppad-commit's: wait until it has committed, which
+# removes /boot/tryboot.txt. The commit does not reboot, so exiting here instead
+# would leave the unit blind to sticks until its next power cycle. A probation
+# that fails reboots into the old slot, and this never gets past the wait.
+if looppad-parts tryboot; then
+    while [ -f /boot/tryboot.txt ]; do sleep 5; done
+elif [ -f /data/.looppad-upgrade-state ]; then
+    # Back on the old slot after a probation that did not commit.
+    /usr/bin/looppad-upgrade --failed
+fi
+
+# Disks already looked at: each is looked at once, when it appears, so a
+# Launchpad that stays plugged in does not hide a stick that comes after it.
+SEEN=" "
+while :; do
+    NOW=" "
+    for disk in $(usb_disks); do
+        NOW="${NOW}${disk} "
+        case "${SEEN}" in *" ${disk} "*) continue ;; esac
+        sleep 2        # let it settle
+        n=0
+        while :; do
+            handle_disk "${disk}"
+            r=$?
+            [ "${r}" = 2 ] && [ "${n}" -lt 10 ] && disk_present "${disk}" || break
+            n=$((n + 1))
+            sleep 2
+        done
+    done
+    SEEN="${NOW}"
+    sleep 3
+done

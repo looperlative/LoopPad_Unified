@@ -10,6 +10,7 @@ Buildroot/board/looppad_jack/kernel.fragment
 # /tmp on the device, not part of the image).
 tools/jackthru/jackthru
 tools/lv2chain/lv2chain
+tools/cycleprobe/cycleprobe
 
 # Buildroot builds looppad-pad out of a copy in build/output; these appear only
 # when padd is built in place for a bench run (see Buildroot/README.md).
@@ -49,3 +50,9 @@ Buildroot/board/looppad_jack/authorized_keys.root.private
 
 # Compressed release images built by make-release.sh
 release/
+
+# Unified OS: stage-1 upgrader build output (tools/legacy-upgrade/build.sh).
+tools/legacy-upgrade/build/
+unified-diff/
+device-backups/
+__pycache__/

@@ -1,0 +1,64 @@
+From: LoopPad_Jack
+Subject: [PATCH] addressings: a :presets range is indices, not a count
+
+get_presets_as_options() returns `maximum = len(presets)` - it is a count, and
+it is what the function's own `for i in range(maximum)` loop needs. Addressings
+.add() then used it directly as the addressing's maximum:
+
+    value, maximum, options, spreset = data
+    minimum = 0
+    steps = maximum - 1
+
+but an addressing's maximum is a VALUE the actuator may send, and the values
+here are preset indices, 0 .. len-1. So the range was one past the end, and the
+top of it is a value nothing will accept: hmi_or_cc_parameter_set() rejects it
+outright.
+
+    elif portsymbol == ":presets":
+        value = int(value)
+        if value < 0 or value >= len(pluginData['mapPresets']):
+            callback(False)
+            return
+
+On a footswitch this is not a rounding wart, it is every other press doing
+nothing. padd has no enumeration mode - it only knows bypass, toggled, trigger,
+momentary and reverse - so a :presets addressing lands in its latching branch,
+which flips to whichever end of the range it is not nearer to:
+
+    target = (fabsf(b->value - b->maximum) < fabsf(b->value - b->minimum))
+             ? b->minimum : b->maximum;
+
+Press one sends len(presets), which is rejected above; nothing loads, but padd
+has already cached it. Press two therefore flips to 0 and loads preset 0. Press
+three sends len(presets) again. The button works, then does nothing, then works,
+for as long as you keep pressing, and the only trace of the dead presses is a
+callback(False) that goes nowhere.
+
+steps has to stay at len-1: it counts the intervals between len points, not the
+points, so it was right when maximum was wrong and it is still right now. Naming
+the count `npresets` at the unpack keeps the two from being confused again.
+
+This is one function, so it fixes the Control Chain path (CC_MODE_OPTIONS) at
+the same time as HMI.
+
+Not fixed here: padd's latching flip means a :presets addressing can still only
+ever reach the FIRST and LAST presets, never the ones between. That needs real
+enumeration stepping in padd and is a separate change.
+
+--- a/mod/addressings.py
++++ b/mod/addressings.py
+@@ -809,9 +809,12 @@
+             if data is None:
+                 return None
+ 
+-            value, maximum, options, spreset = data
++            # npresets is a count; the addressing ranges over preset INDICES.
++            value, npresets, options, spreset = data
+             minimum = 0
+-            steps = maximum - 1
++            maximum = npresets - 1
++            # Intervals between the presets, not the presets themselves.
++            steps = maximum
+ 
+         elif instance_id == PEDALBOARD_INSTANCE_ID:
+             if portsymbol == ":bpb":

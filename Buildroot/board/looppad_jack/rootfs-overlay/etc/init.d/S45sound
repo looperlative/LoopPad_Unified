@@ -47,6 +47,12 @@ find_card() {
 
 case "$1" in
     start)
+        # pusa mode: pusalp1 owns the audio hardware and the pad, and none
+        # of the JACK/MOD stack runs. See /usr/bin/looppad-mode.
+        if [ "$(looppad-mode 2>/dev/null)" = pusa ]; then
+            echo "sound: pusa mode, not starting"
+            exit 0
+        fi
         echo "Loading sound card..."
         case "$(cat /run/looppad-dt 2>/dev/null)" in
             pisound)
@@ -68,6 +74,23 @@ case "$1" in
                         2>/dev/null || true
                 ;;
         esac
+
+        # A loopback MIDI port for padd.
+        #
+        # While the Launchpad is enabled as a control surface padd holds its
+        # rawmidi device exclusively and tells jackd to ignore it, so its pads
+        # cannot reach the audio graph at all. This gives padd somewhere to send
+        # the presses of buttons no plugin has claimed: jackd's ALSA seq bridge
+        # picks the virtual card up and it becomes an ordinary MIDI port that a
+        # pedalboard can patch to the looper.
+        #
+        # index=3 keeps clear of card 0 (the codec) and card 1 (snd_usb_audio,
+        # pinned in cmdline.txt). midi_devs=1 because one pair is all that is
+        # wanted and the default is four. It lives here rather than in S59padd
+        # because this script owns module loading, and it has to be explicit
+        # because there is no module autoloading in this image -- devtmpfs only,
+        # no udev and no mdev.
+        modprobe snd-virmidi index=3 midi_devs=1 2>/dev/null || true
 
         # Wait briefly for a card to appear
         i=0

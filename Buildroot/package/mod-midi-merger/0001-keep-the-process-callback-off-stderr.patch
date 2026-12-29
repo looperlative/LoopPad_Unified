@@ -1,0 +1,171 @@
+From: LoopPad_Jack
+Subject: [PATCH] keep the process callback off stderr
+
+process_callback() writes to stderr when jack_midi_event_write() refuses an
+event:
+
+    case ENOBUFS:
+      fprintf(stderr, "Not enough space for MIDI event.\n");
+      // Fall through
+    default:
+      fprintf(stderr, "Could not write MIDI event.\n");
+
+Note the deliberate fall-through: the ENOBUFS case, which is the one that
+actually happens, emits BOTH lines. So the common failure costs two fprintf
+calls, each taking a FILE lock and each able to block in write(2), on the JACK
+process thread.
+
+This image runs 64 frames at 48 kHz - a 1333 us period - on a Pi 4 with
+seventeen plugins in the graph. Blocking there is an xrun, and an xrun is the
+thing most likely to make the next period overflow the same buffer, so the
+failure feeds itself: a MIDI burst big enough to fill the output buffer once
+turns into a run of xruns rather than a run of dropped events.
+
+Count them instead, and say so from the supervisor thread, which is not
+realtime and already exists to do the non-RT work the callbacks cannot. A plain
+uint32_t is enough: one writer, one reader, and the worst a torn or stale read
+can do is misreport a number that is only ever printed.
+
+The tally is reported whenever the supervisor wakes, so in practice when a
+device is plugged or unplugged. That is later than immediately, and it is the
+whole point - nothing about a dropped MIDI event is worth an xrun to report
+promptly.
+
+diff -ru a1/src/midi-broadcaster.c b1/src/midi-broadcaster.c
+--- a/src/midi-broadcaster.c	2026-08-21 23:13:21.748972312 -0700
++++ b/src/midi-broadcaster.c	2026-08-21 23:13:21.792037864 -0700
+@@ -63,6 +63,15 @@
+   // Check if there are connections scheduled.
+   port_name_t *source;
+ 
++  /* Whatever the process callback could not write since we last looked. This
++     is the only place it is safe to say so. */
++  const uint32_t dropped = mm->dropped;
++  if (dropped != mm->dropped_reported) {
++    fprintf(stderr, "%u MIDI event(s) dropped, output buffer full.\n",
++            dropped - mm->dropped_reported);
++    mm->dropped_reported = dropped;
++  }
++
+   while ((source = next(mm->ports_to_connect)) != NULL) {
+     int result;
+     result = jack_connect(mm->client, jack_port_name(mm->ports[PORT_OUT]), source->name);
+@@ -102,16 +111,10 @@
+         int result;
+         result = jack_midi_event_write(output_port_buffer,
+                                        in_event.time, in_event.buffer, in_event.size);
+-        switch(result) {
+-        case 0:
+-          // Fine.
+-          break;
+-        case ENOBUFS:
+-          fprintf(stderr, "Not enough space for MIDI event.\n");
+-          // Fall through
+-        default:
+-          fprintf(stderr, "Could not write MIDI event.\n");
+-          break;
++        if (result != 0) {
++          /* Counted here, reported from the supervisor thread. See the
++             comment on `dropped` in the header. */
++          mm->dropped++;
+         }
+       } else {
+         // ENODATA if buffer is empty. We don't handle this and go on.
+@@ -169,6 +172,8 @@
+   }
+ 
+   mm->client = client;
++  mm->dropped = 0;
++  mm->dropped_reported = 0;
+ 
+   // Register ports.
+   mm->ports[PORT_IN] = jack_port_register(client, "in",
+diff -ru a1/src/midi-broadcaster.h b1/src/midi-broadcaster.h
+--- a/src/midi-broadcaster.h	2026-08-21 23:13:21.749155039 -0700
++++ b/src/midi-broadcaster.h	2026-08-21 23:13:21.792326022 -0700
+@@ -29,6 +29,16 @@
+   jack_port_t *ports[PORT_ARRAY_SIZE];
+   jack_ringbuffer_t *ports_to_connect;
+ 
++  /* Bumped by the process callback when jack_midi_event_write() refuses an
++     event, and reported by the supervisor thread. A plain uint32_t on purpose:
++     one writer (the RT thread), one reader, and a torn or stale read only
++     misreports a count. Writing to stderr from the process callback - which is
++     what upstream does, twice per dropped event - takes a FILE lock and can
++     block on write(2), so a MIDI burst that overflows the buffer turns into
++     xruns, which produce more dropped events. */
++  uint32_t dropped;
++  uint32_t dropped_reported;
++
+   bool do_exit;
+   pthread_t connection_supervisor;
+   sem_t sem;
+diff -ru a1/src/midi-merger.c b1/src/midi-merger.c
+--- a/src/midi-merger.c	2026-08-21 23:13:21.748839208 -0700
++++ b/src/midi-merger.c	2026-08-21 23:13:21.791774063 -0700
+@@ -64,6 +64,15 @@
+   // Check if there are connections scheduled.
+   port_name_t *source;
+ 
++  /* Whatever the process callback could not write since we last looked. This
++     is the only place it is safe to say so. */
++  const uint32_t dropped = mm->dropped;
++  if (dropped != mm->dropped_reported) {
++    fprintf(stderr, "%u MIDI event(s) dropped, output buffer full.\n",
++            dropped - mm->dropped_reported);
++    mm->dropped_reported = dropped;
++  }
++
+   while ((source = next(mm->ports_to_connect)) != NULL) {
+     int result;
+     result = jack_connect(mm->client, source->name, jack_port_name(mm->ports[PORT_IN]));
+@@ -103,16 +112,10 @@
+         int result;
+         result = jack_midi_event_write(output_port_buffer,
+                                        in_event.time, in_event.buffer, in_event.size);
+-        switch(result) {
+-        case 0:
+-          // Fine.
+-          break;
+-        case ENOBUFS:
+-          fprintf(stderr, "Not enough space for MIDI event.\n");
+-          // Fall through
+-        default:
+-          fprintf(stderr, "Could not write MIDI event.\n");
+-          break;
++        if (result != 0) {
++          /* Counted here, reported from the supervisor thread. See the
++             comment on `dropped` in the header. */
++          mm->dropped++;
+         }
+       } else {
+         // ENODATA if buffer is empty. We don't handle this and go on.
+@@ -171,6 +174,8 @@
+   }
+ 
+   mm->client = client;
++  mm->dropped = 0;
++  mm->dropped_reported = 0;
+ 
+   // Register ports.
+   mm->ports[PORT_IN] = jack_port_register(client, "in",
+diff -ru a1/src/midi-merger.h b1/src/midi-merger.h
+--- a/src/midi-merger.h	2026-08-21 23:13:21.749070728 -0700
++++ b/src/midi-merger.h	2026-08-21 23:13:21.792198336 -0700
+@@ -29,6 +29,16 @@
+   jack_port_t *ports[PORT_ARRAY_SIZE];
+   jack_ringbuffer_t *ports_to_connect;
+ 
++  /* Bumped by the process callback when jack_midi_event_write() refuses an
++     event, and reported by the supervisor thread. A plain uint32_t on purpose:
++     one writer (the RT thread), one reader, and a torn or stale read only
++     misreports a count. Writing to stderr from the process callback - which is
++     what upstream does, twice per dropped event - takes a FILE lock and can
++     block on write(2), so a MIDI burst that overflows the buffer turns into
++     xruns, which produce more dropped events. */
++  uint32_t dropped;
++  uint32_t dropped_reported;
++
+   bool do_exit;
+   pthread_t connection_supervisor;
+   sem_t sem;

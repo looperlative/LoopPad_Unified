@@ -31,6 +31,10 @@
 #include <lilv/lilv.h>
 #include <lv2/urid/urid.h>
 #include <lv2/core/lv2.h>
+#include <lv2/atom/atom.h>
+#include <lv2/options/options.h>
+#include <lv2/buf-size/buf-size.h>
+#include <lv2/parameters/parameters.h>
 
 #define MAX_CHANNELS 8
 #define MAX_STAGES   32
@@ -70,6 +74,48 @@ static const char *urid_unmap_func(LV2_URID_Unmap_Handle handle, LV2_URID urid)
 	if (urid == 0 || urid > t->n)
 		return NULL;
 	return t->uris[urid - 1];
+}
+
+/* ---------------------------------------------------------------------------
+ * Options. Every DPF-based plugin - which on this image means all thirteen
+ * DISTRHO bundles - lists options#options as a REQUIRED feature, so without
+ * this lilv_plugin_instantiate() returns NULL and the only clue is
+ * "Options feature missing, cannot continue!" on stderr from the plugin.
+ *
+ * The values have to outlive the call: a plugin may keep the pointer and read
+ * it again from its options interface, so this is file-scope storage filled in
+ * once the rate and buffer size are known, not a stack array in main().
+ * ------------------------------------------------------------------------- */
+
+static LV2_Options_Option options[5];
+static int32_t opt_block;
+static float   opt_rate;
+static const int32_t opt_min_block = 1;
+
+static void init_options(LV2_URID_Map *map, double rate, unsigned bufsize)
+{
+	opt_block = (int32_t)bufsize;
+	opt_rate  = (float)rate;
+
+	const LV2_URID atom_Int   = map->map(map->handle, LV2_ATOM__Int);
+	const LV2_URID atom_Float = map->map(map->handle, LV2_ATOM__Float);
+
+	/* minBlockLength is 1 rather than bufsize: JACK hands us exactly one
+	 * period every time, but a plugin that pre-allocates on the minimum
+	 * should not be told it can assume a full period. */
+	options[0] = (LV2_Options_Option){ LV2_OPTIONS_INSTANCE, 0,
+		map->map(map->handle, LV2_BUF_SIZE__minBlockLength),
+		sizeof(int32_t), atom_Int, &opt_min_block };
+	options[1] = (LV2_Options_Option){ LV2_OPTIONS_INSTANCE, 0,
+		map->map(map->handle, LV2_BUF_SIZE__maxBlockLength),
+		sizeof(int32_t), atom_Int, &opt_block };
+	options[2] = (LV2_Options_Option){ LV2_OPTIONS_INSTANCE, 0,
+		map->map(map->handle, LV2_BUF_SIZE__nominalBlockLength),
+		sizeof(int32_t), atom_Int, &opt_block };
+	options[3] = (LV2_Options_Option){ LV2_OPTIONS_INSTANCE, 0,
+		map->map(map->handle, LV2_PARAMETERS__sampleRate),
+		sizeof(float), atom_Float, &opt_rate };
+	options[4] = (LV2_Options_Option){ LV2_OPTIONS_INSTANCE, 0, 0, 0, 0, NULL };
 }
 
 /* ---------------------------------------------------------------------------
@@ -491,9 +537,10 @@ int main(int argc, char **argv)
 {
 	int monitor_only = 0, do_list = 0, do_test = 0, do_dump = 0;
 	const char *cfg_file = NULL;
+	unsigned periods = 8;
 	int opt;
 
-	while ((opt = getopt(argc, argv, "n:mlc:s:tvdzh")) != -1) {
+	while ((opt = getopt(argc, argv, "n:mlc:s:p:tvdzh")) != -1) {
 		switch (opt) {
 		case 't': do_test = 1; break;
 		case 'v': meter_on = 1; break;
@@ -525,6 +572,14 @@ int main(int argc, char **argv)
 		case 'm': monitor_only = 1; break;
 		case 'l': do_list = 1; break;
 		case 'c': cfg_file = optarg; break;
+		/* The default 8 periods is 512 frames - 10 ms - which is shorter
+		 * than a single freeverb comb delay, so a 100%-wet reverb reads
+		 * as silent and looks like a dead plugin. Give reverbs 200+. */
+		case 'p':
+			periods = (unsigned)atoi(optarg);
+			if (periods < 1)
+				die("-p needs at least 1 period");
+			break;
 		default:
 			fprintf(stderr,
 				"usage: %s [-n channels] [-m] [-c file] URI [URI ...]\n"
@@ -533,6 +588,7 @@ int main(int argc, char **argv)
 				"  -m    register ports but do not auto-connect\n"
 				"  -c F  read one plugin URI per line from F\n"
 				"  -t    offline self-test: sine through the chain, no JACK\n"
+			"  -p N  self-test length in periods (default 8; reverbs need 200+)\n"
 				"  -v    print input/output levels once per second\n"
 				"  -d    list each stage's control ports and values\n"
 				"  -s S  set a control, as stage:symbol=value "
@@ -613,7 +669,10 @@ int main(int argc, char **argv)
 	LV2_URID_Unmap unmap = { &urid_table, urid_unmap_func };
 	LV2_Feature map_feature = { LV2_URID__map, &map };
 	LV2_Feature unmap_feature = { LV2_URID__unmap, &unmap };
-	const LV2_Feature *features[] = { &map_feature, &unmap_feature, NULL };
+	init_options(&map, rate, bufsize);
+	LV2_Feature opt_feature = { LV2_OPTIONS__options, options };
+	const LV2_Feature *features[] = { &map_feature, &unmap_feature,
+	                                  &opt_feature, NULL };
 
 	for (int i = 0; i < nuris; i++)
 		load_stage(uris[i], rate, features);
@@ -632,7 +691,7 @@ int main(int argc, char **argv)
 			lilv_instance_activate(stages[s].inst[i]);
 
 	if (do_test) {
-		selftest(8);
+		selftest(periods);
 		for (unsigned s = 0; s < nstages; s++)
 			for (unsigned i = 0; i < stages[s].ninst; i++) {
 				lilv_instance_deactivate(stages[s].inst[i]);

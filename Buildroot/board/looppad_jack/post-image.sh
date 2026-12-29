@@ -118,15 +118,17 @@ genimage \
     --outputpath "${BINARIES_DIR}" \
     --config "${GENIMAGE_CFG}"
 
+# flash-sdcard.sh writes only the allocated parts of sdcard.img (bmaptool), so
+# every block the filesystems use must be allocated, not a hole. See the script.
+python3 "${BOARD_DIR}/fill-fs-holes.py" "${BINARIES_DIR}/sdcard.img"
+
 echo ""
 echo "SD card image: ${BINARIES_DIR}/sdcard.img"
 echo ""
 echo "Flash with:"
 echo "  sudo dd if=${BINARIES_DIR}/sdcard.img of=/dev/sdX bs=4M status=progress && sync"
 echo ""
-echo "After flashing, expand the data partition to fill the SD card:"
-echo "  sudo parted /dev/sdX resizepart 4 100%"
-echo "  sudo e2fsck -f /dev/sdX4 && sudo resize2fs /dev/sdX4"
+echo "The device expands /data to fill the SD card at its first boot."
 echo ""
 echo "Layout: p1=boot  p2=rootfsA (active)  p3=rootfsB  p4=data"
 echo "To upgrade later WITHOUT wiping /data, use ./upgrade-sdcard.sh instead."

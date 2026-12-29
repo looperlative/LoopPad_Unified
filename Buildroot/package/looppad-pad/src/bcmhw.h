@@ -1,7 +1,12 @@
 /*
- * Minimal stand-in for jacklp1's bcmhw.h.
+ * Copyright 2026 - Robert Amstadt
  *
- * pad_led.c is copied verbatim from the pusalp1/jacklp1 tree, where it pulls in
+ * LICENSE:
+ * This header file is part of padd, which is licensed under LGPL-2.1 or later.
+ *
+ * Minimal stand-in for pusalp1's bcmhw.h.
+ *
+ * pad_led.c is copied from pusalp1, where it pulls in
  * that project's full Broadcom register header for exactly two calls: the
  * GPIO 27 pulse that resets the two LED-driver chips. That header also carries
  * the I2S clock manager, the PCM block and the system timer, none of which

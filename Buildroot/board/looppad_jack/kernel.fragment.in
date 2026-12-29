@@ -17,8 +17,32 @@ CONFIG_HZ_1000=y
 CONFIG_CPU_ISOLATION=y
 CONFIG_RCU_EXPERT=y
 CONFIG_RCU_NOCB_CPU=y
-# Disable RT scheduler throttling (jackd runs SCHED_FIFO on an isolated core)
+# Disable RT scheduler throttling. jackd and mod-host run SCHED_FIFO and a
+# throttled RT group would let the audio graph be preempted by the very
+# throttling meant to protect the machine from it.
 CONFIG_RT_GROUP_SCHED=n
+
+# CPU ISOLATION IS BUILT IN BUT NOT USED. cmdline.txt carried
+# "isolcpus=3 nohz_full=3 rcu_nocbs=3" for a long time, and the note here used
+# to say jackd ran SCHED_FIFO on that isolated core. It never did: nothing was
+# ever pinned to CPU 3. S60jackd has no taskset and neither does S65modhost, so
+# the kernel was told to keep the general scheduler off a core and then no
+# realtime work was put there -- a quarter of the machine parked while the audio
+# graph shared the other three with everything else.
+#
+# Pinning the graph there was the obvious repair and was rejected on purpose.
+# The real DSP is not in jackd: the looper runs inside mod-host's process
+# callback, so pinning jackd alone would have protected the ALSA driver thread
+# and left the plugin where it started. Pinning both would have put the whole
+# serial chain -- eight tracks, the FFT effect and the granular delay -- on one
+# 1.5 GHz A72 with 1.33 ms to do it in, and there is no headroom to spare there.
+# Under PREEMPT_RT with FIFO 70 the graph already preempts everything on any
+# core it lands on, so four cores beat one isolated one.
+#
+# The symbols below stay so the isolation can be switched back on from
+# cmdline.txt alone, with no kernel rebuild, if that ever looks worth measuring.
+# Anything reading /sys/devices/system/cpu/isolated -- padd does, in
+# avoid_isolated_cpus() -- sees an empty list and correctly does nothing.
 
 # --- Build key drivers into kernel (eliminates module load time) ---
 CONFIG_BCMGENET=y
@@ -39,8 +63,33 @@ CONFIG_SND_SOC_CS4270=y
 CONFIG_SND_BCM2835_SOC_I2S=y
 # MIDI (rawmidi/seq) and USB audio still wanted
 CONFIG_SND_RAWMIDI=y
-CONFIG_SND_SEQ=m
 CONFIG_SND_USB_AUDIO=y
+
+# --- MIDI: the ALSA sequencer, bridged into JACK ---
+#
+# ANOTHER PHANTOM SYMBOL. This block used to be a single CONFIG_SND_SEQ=m line
+# sitting with the rawmidi one above, and the README said snd-seq was "still =m
+# and never modprobed". There is no SND_SEQ symbol in this kernel -
+# sound/core/seq/Kconfig calls it SND_SEQUENCER - so that line did nothing and
+# the value came from bcm2711_defconfig, which has SND_SEQUENCER=m. Same failure
+# mode as CONFIG_SND_SOC_PISOUND=n below; see the warnings there.
+#
+# =y, NOT =m, for the usual reason: devtmpfs only, no udev or mdev, so nothing
+# autoloads and an =m sequencer would have to be modprobed by hand before jackd.
+#
+# SND_SEQ_MIDI is the rawmidi<->sequencer bridge that gives every USB MIDI
+# device (and the Pisound's DIN pair) a sequencer client, which is what jackd's
+# "-X seq" ALSA sequencer bridge mirrors into the JACK graph. It is deliberately NOT
+# listed here: it is `def_tristate SND_RAWMIDI` with no prompt, so it follows
+# SND_RAWMIDI=y on its own, and writing a promptless symbol into a fragment just
+# gets it dropped again - which is exactly what a phantom symbol looks like.
+# SND_SEQ_MIDI_EVENT is selected by it and follows too.
+#
+# SND_SEQ_DUMMY is the "Midi Through" client. mod-ui's MIDI Loopback feature
+# looks for it by alias (alsa_pcm:Midi-Through/midi_capture_1) and quietly does
+# without if it is absent.
+CONFIG_SND_SEQUENCER=y
+CONFIG_SND_SEQ_DUMMY=y
 
 # --- Audio: Blokas Pisound, the OTHER board this image boots ---
 #
@@ -217,3 +266,15 @@ CONFIG_USB_SERIAL=n
 # --- devtmpfs (required for /dev/snd, /dev/i2c-1) ---
 CONFIG_DEVTMPFS=y
 CONFIG_DEVTMPFS_MOUNT=y
+
+# --- /dev/mem for pusa mode ---
+# pusalp1 (the LP1 looper, pusa mode - see /usr/bin/looppad-mode) drives the
+# PCM/I2S block, the I2S clock and GPIO from user space by mmap()ing the
+# BCM2711 peripheral window through /dev/mem, exactly as on LoopPad_OS.
+# STRICT_DEVMEM would refuse that mapping. IO_STRICT_DEVMEM would refuse it
+# for any region a driver has claimed (gpio, and i2s if an overlay were
+# loaded). In pusa mode S06boardvariant loads NO audio overlay, so the kernel's
+# I2S and CS4270 drivers never bind and pusalp1 owns that hardware alone.
+CONFIG_DEVMEM=y
+# CONFIG_STRICT_DEVMEM is not set
+# CONFIG_IO_STRICT_DEVMEM is not set

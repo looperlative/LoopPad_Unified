@@ -1,0 +1,17 @@
+# Stock MOD art this modgui's stylesheet references, and the mod-lv2-data
+# bundle to take each file from. Copied into the staged bundle by build-dpf.sh.
+#
+# THIS IS NOT OPTIONAL POLISH. mod-ui's EffectResource handler resolves
+# /resources/<path> out of modgui:resourcesDirectory first and only then falls
+# back to /usr/share/mod/html/resources - and on the device that fallback holds
+# nothing but pedals/default*.png and footswitch.png. There is no resources/knobs
+# and no resources/pedals/japanese there. A bundle that does not carry its own
+# copies renders as an unstyled pile of divs.
+#
+# MVerb is the donor because it is the other DISTRHO bundle in this same build
+# and already ships exactly these two files - petrol body, yellow knobs.
+#
+#   <path under modgui/>                <bundle under mod-lv2-data>
+
+pedals/japanese/petrol.png              plugins-fixed/MVerb.lv2
+knobs/japanese/yellow.png               plugins-fixed/MVerb.lv2

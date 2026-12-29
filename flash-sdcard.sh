@@ -9,7 +9,9 @@
 # invocation away from erasing the wrong disk.
 #
 # Accepts a raw .img or a compressed .img.xz; the release images are .img.xz.
-# Requires sudo.
+# With bmaptool installed (sudo apt install bmap-tools) and the release's .bmap
+# beside the .img.xz, it writes only the ~400 MB of the image that holds data
+# instead of all 1.7 GB. Requires sudo.
 
 set -euo pipefail
 
@@ -77,28 +79,71 @@ read -r -p "Type ERASE to continue: " reply
 
 unmount_all_parts "${DEV}"
 
-echo "Writing image (this takes several minutes)..."
-if [ "${COMPRESSED}" = yes ]; then
-    # Decompress straight to the card - no room needed for a 1 GB temp file.
-    # pipefail (set above) makes a decompression failure fail the whole thing
-    # rather than leaving a half-written card that dd reports as a success.
-    xz -dc "${IMG}" | sudo dd of="${DEV}" bs=4M status=progress conv=fsync
+# Only about a quarter of the image is data: slot B is an empty 512M, and most
+# of the boot, rootfs and /data partitions are free space. bmaptool writes just
+# the allocated ranges listed in a block map, and checks each range's SHA-256 as
+# it goes. Every block a filesystem uses is allocated (fill-fs-holes.py), so
+# what the card held before survives only where nothing will ever read it.
+#
+# The block map: looppad-<v>.img.bmap beside a release's looppad-<v>.img.xz,
+# made by make-release.sh. For the build tree's raw sdcard.img it is made here.
+BMAP=""
+if command -v bmaptool >/dev/null; then
+    case "${IMG}" in
+        *.xz)
+            [ -f "${IMG%.xz}.bmap" ] && BMAP="${IMG%.xz}.bmap"
+            ;;
+        *)
+            BMAP_TMP="$(mktemp -d)"
+            trap 'rm -rf "${BMAP_TMP}"' EXIT
+            # Idempotent and changes no content; covers an image built before
+            # post-image.sh did it. Keep the mtime, which make-release.sh checks.
+            IMG_MTIME="$(stat -c %Y "${IMG}")"
+            python3 "${HERE}/Buildroot/board/looppad_jack/fill-fs-holes.py" "${IMG}" >/dev/null
+            touch -d "@${IMG_MTIME}" "${IMG}"
+            bmaptool create -o "${BMAP_TMP}/sdcard.img.bmap" "${IMG}"
+            BMAP="${BMAP_TMP}/sdcard.img.bmap"
+            ;;
+    esac
+fi
+
+if [ -n "${BMAP}" ]; then
+    echo "Writing image with bmaptool (only the parts that hold data)..."
+    sudo bmaptool copy --bmap "${BMAP}" "${IMG}" "${DEV}"
 else
-    sudo dd if="${IMG}" of="${DEV}" bs=4M status=progress conv=fsync
+    if command -v bmaptool >/dev/null; then
+        echo "No block map (${IMG%.xz}.bmap) beside the image: writing all of it."
+    else
+        echo "bmaptool not installed (sudo apt install bmap-tools): writing all of it."
+    fi
+    echo "Writing image (this takes several minutes)..."
+    if [ "${COMPRESSED}" = yes ]; then
+        # Decompress straight to the card - no room needed for a 1 GB temp file.
+        # pipefail (set above) makes a decompression failure fail the whole thing
+        # rather than leaving a half-written card that dd reports as a success.
+        xz -dc "${IMG}" | sudo dd of="${DEV}" bs=4M status=progress conv=fsync
+    else
+        sudo dd if="${IMG}" of="${DEV}" bs=4M status=progress conv=fsync
+    fi
 fi
 sync
+sudo partprobe "${DEV}" || true
+sleep 2
+
+# Slot B ships empty, and rollback-sdcard.sh tells "never upgraded" from "has a
+# fallback" by whether p3 holds a filesystem. bmaptool leaves p3 as the card
+# had it, which on a reused card can be an old rootfs. Erase its signatures.
+sudo wipefs -a "${DEV}3" >/dev/null
 
 # --- Expand the data partition to fill the card ---------------------------
 
 # p4 is /data on the A/B layout (p1=boot, p2=rootfsA, p3=rootfsB, p4=data).
 #
-# NOT OPTIONAL. The image ships /data at 128M so the release download is small;
-# this is what turns it into the rest of the card. Anyone who writes the image
-# by hand with dd, skipping this script, gets a 128 MB /data and will run out of
-# room for recordings and plugins.
+# The image ships /data at 128M so the release download is small; this turns it
+# into the rest of the card. The device does the same at boot (S00mount runs
+# looppad-growdata), which is what makes a card written with Raspberry Pi Imager
+# or dd work; doing it here just leaves nothing for the first boot to do.
 echo "Expanding data partition..."
-sudo partprobe "${DEV}" || true
-sleep 2
 sudo parted -s "${DEV}" resizepart 4 100%
 sudo e2fsck -fp "${DEV}4" || true    # e2fsck returns 1 when it fixed something
 sudo resize2fs "${DEV}4"

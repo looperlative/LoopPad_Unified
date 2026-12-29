@@ -11,6 +11,12 @@ The warning about restarting is not decoration: mod-ui reads the actuator
 list once, in Addressings.__init__, so padd has to restart both processes
 for a change to take effect.
 
+The Launchpad note is there for the same reason. Switching it off releases it
+to the MIDI graph, but jackd decides who owns a MIDI device when it registers
+the port, which for an attached device already happened at startup. Only a
+reboot changes that, and saying so beats leaving someone to wonder why their
+Launchpad has not turned into a MIDI controller.
+
 Upstream-Status: Inappropriate [device-specific]
 
 ---
@@ -51,7 +57,7 @@ Upstream-Status: Inappropriate [device-specific]
      // --- User Interface
  
      $("#prefs-ui-developer-mode").click(function () {
-@@ -1017,6 +1038,32 @@
+@@ -1017,6 +1038,39 @@
          <!-- SETTINGS PAGE (ADVANCED) -->
          <div class="settings-page mod-hidden" id="settings-page-advanced">
              <div class="settings-page-content">
@@ -72,6 +78,13 @@ Upstream-Status: Inappropriate [device-specific]
 +                            Novation Launchpad Mini (USB, 8x8)
 +                        </input>
 +                    </label>
++                    <p>
++                        The Launchpad is either a control surface or a MIDI device, never
++                        both. Switched off here it stops driving buttons and becomes an
++                        ordinary MIDI input you can route in a pedalboard.
++                        <b>That part of the change needs a reboot</b> &mdash; the audio
++                        server decides who owns a MIDI device when it first sees it.
++                    </p>
 +                    <p>
 +                        <b>Changing either of these restarts the audio user interface.</b>
 +                        The page will reconnect on its own after a few seconds and the current

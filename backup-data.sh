@@ -26,10 +26,11 @@ require_ab_layout "${DEV}"
 
 unmount_all_parts "${DEV}"
 
-MNT="$(mount_data "${DEV}")"
+DATA_PART="$(data_partition "${DEV}")"
+MNT="$(mount_part "${DEV}" "${DATA_PART}")"
 trap 'umount_data "${MNT}"' EXIT
 
-echo "Backing up ${DEV}4 -> ${OUT}"
+echo "Backing up ${DEV}${DATA_PART} -> ${OUT}"
 sudo tar czf "${OUT}" -C "${MNT}" .
 sudo chown "$(id -u):$(id -g)" "${OUT}"
 

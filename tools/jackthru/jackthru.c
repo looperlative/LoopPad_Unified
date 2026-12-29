@@ -6,10 +6,15 @@
  * can be tested through the JACK graph. Deliberately trivial: the process
  * callback just copies each input buffer to the matching output buffer.
  *
- * This exists because Buildroot's jack1 package installs only the jackd
- * daemon - there is no jack_lsp/jack_connect on the device - and because it is
- * the same skeleton the LV2 effects-chain host will use (register ports,
- * one callback, connect to system:capture_* / system:playback_*).
+ * This dates from before jack-example-tools was enabled, when the JACK package
+ * installed only the daemon and there was no jack_lsp/jack_connect on the
+ * device at all. It stays because a self-contained pass-through is still the
+ * quickest way to prove the analog path with no host in the way, and because it
+ * is the smallest example of the client skeleton (register ports, one callback,
+ * connect to system:capture_* / system:playback_*).
+ *
+ * It builds against whatever libjack is in staging, so jack1 and jack2 look the
+ * same to it.
  *
  *   jackthru            connect to system:capture_1..2 -> system:playback_1..2
  *   jackthru -n 2       number of channels (default 2)

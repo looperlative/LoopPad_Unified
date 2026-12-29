@@ -1,7 +1,7 @@
 config BR2_PACKAGE_MOD_UI
 	bool "mod-ui"
 	depends on BR2_PACKAGE_PYTHON3
-	depends on BR2_PACKAGE_JACK1
+	depends on BR2_PACKAGE_JACK2
 	depends on BR2_INSTALL_LIBSTDCPP
 	select BR2_PACKAGE_MOD_HOST
 	select BR2_PACKAGE_LILV
@@ -26,5 +26,5 @@ config BR2_PACKAGE_MOD_UI
 
 	  https://github.com/mod-audio/mod-ui
 
-comment "mod-ui needs python3, jack1 and a toolchain w/ C++"
-	depends on !BR2_PACKAGE_PYTHON3 || !BR2_PACKAGE_JACK1 || !BR2_INSTALL_LIBSTDCPP
+comment "mod-ui needs python3, jack2 and a toolchain w/ C++"
+	depends on !BR2_PACKAGE_PYTHON3 || !BR2_PACKAGE_JACK2 || !BR2_INSTALL_LIBSTDCPP
