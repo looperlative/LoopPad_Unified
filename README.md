@@ -25,9 +25,19 @@ mode. (Some files and commands call MOD mode `jack`.)
 
 ## Install
 
-Everything you need is on the Releases page of this repository.
+The newest release is **pi4-v2.0-rc1**, a test release:
 
-**New card.** Write the `.img.xz` file to a card of 4 GB or more with Raspberry
+| Download | For |
+|---|---|
+| [Card image](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1.img.xz) | A new card |
+| [USB upgrade](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-usb.zip) | Upgrading, with your loops and settings kept |
+| [USB rollback](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-rollback-usb.zip) | Going back to LoopPad_OS |
+| [Source of the free programs](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc1/looppad-pi4-v2.0-rc1-sources.tar) | Not needed to use or build the system |
+
+Add `.sha256` to a link for its checksum. What is new in each release is on the
+Releases page of this repository.
+
+**New card.** Write the card image (`.img.xz`) to a card of 4 GB or more with Raspberry
 Pi Imager ("Use custom", no customisation settings). **This erases the card.**
 
 **Upgrade, and keep your loops and settings.** Copy the contents of the
