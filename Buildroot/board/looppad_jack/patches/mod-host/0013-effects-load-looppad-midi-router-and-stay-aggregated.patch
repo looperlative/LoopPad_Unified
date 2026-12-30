@@ -1,0 +1,48 @@
+effects: load looppad-midi-router, and stay in aggregated mode
+
+A MIDI device is Shared (All MIDI In/Out) or Separate (ports of its own), and
+looppad-midi-router makes the links for both. Load it with the merger and the
+broadcaster.
+
+"feature_enable aggregated-midi 0" is refused. mod-ui had a check for this, but
+it ran after mod-host had already unloaded the merger, and so never found one to
+protect. "1" is answered at once instead of tearing down every hardware link to
+build the same ones again.
+
+diff -ru a/src/effects.c b/src/effects.c
+--- a/src/effects.c
++++ b/src/effects.c
+@@ -4812,6 +4812,16 @@
+     if (jack_port_by_name(g_jack_global_client, "mod-midi-broadcaster:out") == NULL)
+         jack_internal_client_load(g_jack_global_client, "mod-midi-broadcaster",
+                                   JackUseExactName|JackLoadName, NULL, "mod-midi-broadcaster");
++
++    /*
++     * Last, because it links the hardware to the two above, and to the
++     * permanent ports of the devices that are set to Separate. It outlives us,
++     * like them, so it may be there already.
++     */
++    if (jack_internal_client_handle(g_jack_global_client, "looppad-midi-router", NULL) == 0 &&
++        jack_internal_client_load(g_jack_global_client, "looppad-midi-router",
++                                  JackUseExactName|JackLoadName, NULL, "looppad-midi-router") == 0)
++        fprintf(stderr, "can't load looppad-midi-router, there will be no MIDI from hardware\n");
+ #endif
+ 
+     /* Connect to midi-merger if avaiable */
+@@ -8460,6 +8470,16 @@
+     if (g_jack_global_client == NULL)
+         return ERR_INVALID_OPERATION;
+ 
++    /*
++     * There is one mode. What used to be the choice between two is now made per
++     * device, by looppad-midi-router, and leaving this mode would unload the
++     * merger and wire every device straight into us. Entering it again would
++     * first disconnect all hardware, including what is linked to a plugin's
++     * midi_out_<tag> port, which nothing would then restore.
++     */
++    if (g_aggregated_midi_enabled)
++        return enable ? SUCCESS : ERR_INVALID_OPERATION;
++
+ #ifdef HAVE_JACK2
+     if (enable) {
+         if (g_midi_in_port == NULL)

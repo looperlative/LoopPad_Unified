@@ -1,0 +1,814 @@
+MIDI devices: Shared or Separate, instead of two modes
+
+Upstream has two modes for all MIDI: aggregated (All MIDI In/Out) and separated
+(a port for each device). 0005 kept this unit in the first, as the second loses
+its cables whenever a device is missing. But some controllers must not be mixed
+with the rest: two that send the same message on the same channel, meant for
+different pedals, cannot be told apart after the merger, and either can move a
+control that was assigned from the other.
+
+So the choice is now made per device, for the whole unit. Shared, the default,
+is what aggregated was. A Separate device has ports of its own on every
+pedalboard, whether or not it is plugged in, and reaches only the pedals cabled
+to them: no control, program change or tempo. See mod/looppad_midi.py, and
+package/looppad-midi-router, which owns the ports and links the hardware to
+them. As the ports are always there, loading and saving need not know what is
+plugged in, which is where separated mode went wrong.
+
+A pedalboard can have cables to a device that is Shared on this unit. They are
+kept, on a port marked inactive, and work once the device is set to Separate.
+
+The MIDI Ports window lists the devices with that choice. A Launchpad that padd
+uses as a control surface is listed but cannot be changed. The mode choice is
+gone, and so is the code behind it that could leave aggregated mode after all.
+
+--- a/html/css/dashboard.css
++++ b/html/css/dashboard.css
+@@ -755,6 +755,19 @@
+ }
+ #midi-ports-list {
+     width:500px;
++    max-height:300px;
++    overflow-y:auto;
++    margin-bottom:10px;
++}
++#midi-ports-list table {
++    width:100%;
++}
++#midi-ports-list td {
++    padding:4px 8px 4px 0;
++}
++#midi-ports-list label {
++    display:inline;
++    margin-right:10px;
+ }
+ #midi-ports-window input {
+     vertical-align:text-top;
+--- a/html/index.html
++++ b/html/index.html
+@@ -629,9 +629,15 @@
+         <!-- MIDI DEVICE LIST WINDOW -->
+         <div id="midi-ports-window" class="save-popup mod-hidden">
+             <div class="mod-box" id="midi-ports-box">
+-                <h1>MIDI Ports List</h1>
++                <h1>MIDI Ports</h1>
+                 <form class="bottom">
+                     <fieldset>
++                        <p>
++                            <b>Shared</b> devices all arrive at All MIDI In, and can be assigned to controls.<br/>
++                            A <b>Separate</b> device has ports of its own on every pedalboard, plugged in or not.
++                            It reaches only the pedals you cable it to, and cannot move controls or set the tempo.
++                        </p>
++                        <div class="controls clearfix" id="midi-ports-list"></div>
+                         <div>
+                             <label>
+                                 <input type="checkbox" autocomplete="off" id="midi-loopback">
+@@ -639,21 +645,6 @@
+                                 </input>
+                             </label>
+                         </div>
+-                        <div>
+-                            <label>
+-                                <input type="radio" autocomplete="off" name="midi-mode" value="aggregated" id="midi-mode-aggregate">
+-                                    Aggregated mode
+-                                </input>
+-                            </label>
+-                        </div>
+-                        <div>
+-                            <label>
+-                                <input type="radio" autocomplete="off" name="midi-mode" value="separated" id="midi-mode-separated">
+-                                    Separated mode
+-                                </input>
+-                            </label>
+-                        </div>
+-                        <div class="controls clearfix" id="midi-ports-list"></div>
+                         <div class="controls actions">
+                             <button class="js-cancel btn btn-danger">Cancel</button>
+                             <button class="js-submit btn btn-success">Save</button>
+--- a/html/js/mididevices.js
++++ b/html/js/mididevices.js
+@@ -9,64 +9,69 @@
+         midiPortsList: $('<div>'),
+     }, options)
+ 
++    var loopback = options.midiPortsWindow.find('#midi-loopback')
++    var hasLoopback = false
++
+     options.midiPortsWindow.find('.js-cancel').click(function () {
+         options.midiPortsWindow.hide()
+         return false
+     })
+ 
+     options.midiPortsWindow.find('.js-submit').click(function () {
+-        var devs = []
+-
+-        var midiAggregatedMode = options.midiPortsWindow.find('input[name=midi-mode]:checked').val() === "aggregated";
+-        var midiLoopback = !!options.midiPortsWindow.find('#midi-loopback').prop('checked');
++        var separate = []
+ 
+-        $.each(options.midiPortsList.find('input'), function (index, input) {
+-            var input = $(input)
+-            if (input.is(':checked')) {
+-                devs.push(input.val())
+-            }
++        options.midiPortsList.find('input[value=separate]:checked').each(function () {
++            separate.push($(this).data('device'))
+         })
+ 
+-        self.selectDevices(devs, midiAggregatedMode, midiLoopback)
++        self.setDevices(separate, hasLoopback ? !!loopback.prop('checked') : null)
+         options.midiPortsWindow.hide()
+         return false
+     })
+ 
++    var status = function (dev) {
++        if (dev.surface) {
++            return "control surface"
++        }
++        if (dev.units == 0) {
++            return "not plugged in"
++        }
++        return dev.units == 1 ? "plugged in" : dev.units + " plugged in"
++    }
++
+     this.start = function () {
+-        // clear old entries
+-        options.midiPortsList.find('input').remove()
+-        options.midiPortsList.find('span').remove()
+-
+-        self.getDeviceList(function (devsInUse, devList, names, midiAggregatedMode) {
+-            hasMidiLoopback = false
+-
+-            // add new ones
+-            for (var i in devList) {
+-                var dev  = devList[i]
+-                var name = names[dev]
+-                var elem = $('<input type="checkbox" name="' + name + '" value="' + dev + '" autocomplete="off"'
+-                         + (devsInUse.indexOf(dev) >= 0 ? ' checked="checked"' : '')
+-                         + '/><span>' + name + '<br/></span>')
+-
+-                if (name === "MIDI Loopback") {
+-                    hasMidiLoopback = true
+-                    options.midiPortsWindow.find('#midi-loopback').prop('checked', devsInUse.indexOf(dev) >= 0).parent().show()
+-                } else {
+-                    elem.appendTo(options.midiPortsList)
++        self.getDeviceList(function (devices, midiLoopback) {
++            var table = $('<table>')
++
++            devices.forEach(function (dev, i) {
++                var choice = $('<td>')
++
++                if (!dev.surface) {
++                    [["shared", "Shared"], ["separate", "Separate"]].forEach(function (c) {
++                        var input = $('<input type="radio" autocomplete="off">')
++                            .attr('name', 'midi-device-' + i)
++                            .val(c[0])
++                            .data('device', dev.name)
++                            .prop('checked', dev.separate == (c[0] == "separate"))
++                        $('<label>').append(input).append(document.createTextNode(c[1])).appendTo(choice)
++                    })
+                 }
+-            }
+ 
+-            // Check midi mode
+-            var midiModeRadios = options.midiPortsWindow.find('input:radio[name=midi-mode]');
+-            if (midiAggregatedMode) {
+-                midiModeRadios.filter('[value=aggregated]').prop('checked', true);
++                $('<tr>').append($('<td>').text(dev.title))
++                         .append($('<td>').text(status(dev)))
++                         .append(choice)
++                         .appendTo(table)
++            })
++
++            options.midiPortsList.empty()
++            if (devices.length == 0) {
++                options.midiPortsList.text("No MIDI devices are plugged in.")
+             } else {
+-                midiModeRadios.filter('[value=separated]').prop('checked', true);
++                options.midiPortsList.append(table)
+             }
+ 
+-            if (! hasMidiLoopback) {
+-                options.midiPortsWindow.find('#midi-loopback').prop('checked', false).parent().hide()
+-            }
++            hasLoopback = midiLoopback !== null
++            loopback.prop('checked', !!midiLoopback).parent().toggle(hasLoopback)
+ 
+             options.midiPortsWindow.show()
+         })
+@@ -77,7 +82,7 @@
+             url: '/jack/get_midi_devices',
+             type: 'GET',
+             success: function (resp) {
+-                callback(resp.devsInUse, resp.devList, resp.names, resp.midiAggregatedMode)
++                callback(resp.devices, resp.midiLoopback)
+             },
+             error: function () {
+                 new Bug("Failed to get list of MIDI devices")
+@@ -87,17 +92,21 @@
+         })
+     }
+ 
+-    this.selectDevices = function (devs, midiAggregatedMode, midiLoopback) {
++    this.setDevices = function (separate, midiLoopback) {
+         $.ajax({
+             url: '/jack/set_midi_devices',
+             type: 'POST',
+             data: JSON.stringify({
+-                devs: devs,
+-                midiAggregatedMode: midiAggregatedMode,
++                separate: separate,
+                 midiLoopback: midiLoopback,
+             }),
++            success: function (ok) {
++                if (!ok) {
++                    new Bug("Failed to change the MIDI devices")
++                }
++            },
+             error: function () {
+-                new Bug("Failed to enable some MIDI devices")
++                new Bug("Failed to change the MIDI devices")
+             },
+             cache: false,
+             dataType: 'json'
+--- a/mod/host.py
++++ b/mod/host.py
+@@ -36,6 +36,7 @@
+     get_hardware_descriptor, get_nearest_valid_scalepoint_value, get_unique_name,
+     read_file_contents, safe_json_load, normalize_for_hw, os_sync, symbolify
+ )
++from mod import looppad_midi
+ from mod.addressings import Addressings
+ from mod.bank import (
+     list_banks, save_banks, get_last_bank_and_pedalboard, save_last_bank_and_pedalboard,
+@@ -368,6 +369,9 @@
+         self.midi_aggregated_mode = True
+         self.midi_loopback_enabled = False
+         self.midi_loopback_port = None
++        self.midi_separate = looppad_midi.load() # device: (inputs, outputs)
++        self.midi_separate_ports = looppad_midi.ports(self.midi_separate)
++        self.midi_inactive_titles = {} # symbol: title, see midi_port_is_inactive()
+         self.hasSerialMidiIn = False
+         self.hasSerialMidiOut = False
+         self.first_pedalboard    = True
+@@ -2132,6 +2136,9 @@
+                 title = title.replace(" ","_")
+                 websocket.write_message("add_hw_port /graph/%s midi 1 %s %i" % (name.split(":",1)[-1], title, i+1))
+ 
++        for symbol in self.midi_separate_symbols():
++            websocket.write_message(self.midi_separate_port_msg(symbol))
++
+         if self.midi_loopback_enabled:
+             websocket.write_message("add_hw_port /graph/midi_loopback midi 1 MIDI_Loopback 42")
+ 
+@@ -2229,7 +2236,7 @@
+         for port_from, port_to in self.connections:
+             websocket.write_message("connect %s %s" % (port_from, port_to))
+ 
+-            if crashed:
++            if crashed and not self.midi_port_is_inactive(port_from, port_to):
+                 self.send_notmodified("connect %s %s" % (self._fix_host_connection_port(port_from),
+                                                          self._fix_host_connection_port(port_to)))
+ 
+@@ -2299,6 +2306,11 @@
+             os.makedirs(PEDALBOARD_TMP_DIR)
+             callback(ok)
+ 
++        for symbol in self.midi_separate_symbols():
++            if symbol not in self.midi_separate_ports:
++                self.msg_callback("remove_hw_port /graph/%s" % symbol)
++        self.midi_inactive_titles = {}
++
+         self.bank_id = bank_id if bank_id is not None else self.first_user_bank
+         self.connections = []
+         self.addressings.clear()
+@@ -3350,6 +3362,8 @@
+                 return "mod-midi-broadcaster:in"
+             if data[2] == "midi_loopback":
+                 return self.midi_loopback_port
++            if data[2].startswith(looppad_midi.SYMBOL_PREFIX):
++                return looppad_midi.symbol_to_jack(data[2])
+             if data[2].startswith("playback_"):
+                 num = data[2].replace("playback_","",1)
+                 monitorportnums = ("1","2","3","4") if has_duox_split_spdif() else ("1","2")
+@@ -3415,6 +3429,11 @@
+             else:
+                 logging.error("[host] backend failed to connect ports: '%s' => '%s'", port_from, port_to)
+ 
++        if self.midi_port_is_inactive(port_from, port_to):
++            self.pedalboard_modified = True
++            host_callback(True)
++            return
++
+         self.send_modified("connect %s %s" % (self._fix_host_connection_port(port_from),
+                                               self._fix_host_connection_port(port_to)),
+                            host_callback, datatype='boolean')
+@@ -3435,9 +3454,18 @@
+             except:
+                 logging.info("[host] NOTE: Requested '%s' => '%s' connection doesn't exist", port_from, port_to)
+ 
++            # An inactive port is only there for its cables
++            symbols = self.midi_separate_symbols()
++            for port in (port_from, port_to):
++                if self.midi_port_is_inactive(port) and port[len("/graph/"):] not in symbols:
++                    self.msg_callback("remove_hw_port %s" % port)
++
+         if len(self.connections) == 0:
+             return host_callback(False)
+ 
++        if self.midi_port_is_inactive(port_from, port_to):
++            return host_callback(True)
++
+         # If the plugin or port don't exist, assume disconnected
+         try:
+             port_from_2 = self._fix_host_connection_port(port_from)
+@@ -3532,6 +3560,12 @@
+             mappedNewMidiIns   = {}
+             mappedNewMidiOuts  = {}
+ 
++        # The names of ports whose device may not be set to Separate here
++        hardware = pb.get('hardware', {})
++        self.midi_inactive_titles = dict((p['symbol'], p['name'])
++                                         for p in hardware.get('midi_ins', []) + hardware.get('midi_outs', [])
++                                         if p['symbol'].startswith(looppad_midi.SYMBOL_PREFIX))
++
+         curmidisymbols = []
+         for port_symbol, port_alias, _ in self.midiports:
+             if ";" in port_symbol:
+@@ -3970,6 +4004,16 @@
+             port_from = "/graph/%s" % c['source']
+             port_to   = "/graph/%s" % c['target']
+ 
++            if self.midi_port_is_inactive(port_from, port_to):
++                # Keep the cable, and show the port it is on
++                known = self.midi_separate_symbols()
++                self.connections.append((port_from, port_to))
++                for symbol in self.midi_separate_symbols():
++                    if symbol not in known:
++                        self.msg_callback(self.midi_separate_port_msg(symbol))
++                self.msg_callback("connect %s %s" % (port_from, port_to))
++                continue
++
+             if doConnectionNow:
+                 try:
+                     port_from_2 = self._fix_host_connection_port(port_from)
+@@ -4126,6 +4170,11 @@
+                     midiportsIn.append(port_symbol)
+                     midiportAlias[port_symbol] = port_alias
+ 
++        for symbol in self.midi_separate_symbols():
++            port_title, is_output, _ = self.midi_separate_port_info(symbol)
++            (midiportsOut if is_output else midiportsIn).append(symbol)
++            midiportAlias[symbol] = port_title
++
+         # Arcs (connections)
+         arcs = ""
+         index = 0
+@@ -6764,68 +6813,107 @@
+     # -----------------------------------------------------------------------------------------------------------------
+     # JACK stuff
+ 
+-    # Get list of Hardware MIDI devices
+-    # returns (devsInUse, devList, names, midiAggregatedMode)
+-    def get_midi_ports(self):
+-        out_ports = {}
+-        full_ports = {}
++    # The devices for the MIDI Ports window, and whether the loopback is on (None if there is none)
++    def get_midi_devices(self):
++        aliases = [[get_jack_port_alias(p) for p in get_jack_hardware_ports(False, is_output)]
++                   for is_output in (False, True)]
++        return (looppad_midi.device_list(aliases[0], aliases[1], self.midi_separate),
++                self.midi_loopback_enabled if self.midi_loopback_port is not None else None)
++
++    # Is one of these a port of a device that is not set to Separate here? A
++    # pedalboard made elsewhere, or before the setting was changed, can have
++    # cables to one. They stay in the pedalboard but do nothing, and work again
++    # when the device is set to Separate.
++    def midi_port_is_inactive(self, *ports):
++        for port in ports:
++            symbol = port[len("/graph/"):]
++            if symbol.startswith(looppad_midi.SYMBOL_PREFIX) and symbol not in self.midi_separate_ports:
++                return True
++        return False
++
++    # All ports of separate devices on this pedalboard: the active, then the inactive that have cables
++    def midi_separate_symbols(self):
++        symbols = list(self.midi_separate_ports)
++        for ports in self.connections:
++            for port in ports:
++                symbol = port[len("/graph/"):]
++                if self.midi_port_is_inactive(port) and symbol not in symbols:
++                    symbols.append(symbol)
++        return symbols
++
++    # (title, is output, index)
++    def midi_separate_port_info(self, symbol):
++        if symbol in self.midi_separate_ports:
++            return self.midi_separate_ports[symbol]
++        kind, name = symbol[len(looppad_midi.SYMBOL_PREFIX):].split("_", 1)
++        return (self.midi_inactive_titles.get(symbol, name.replace("_", " ")), kind == "playback", 1000)
++
++    def midi_separate_port_msg(self, symbol):
++        title, is_output, index = self.midi_separate_port_info(symbol)
++        if symbol not in self.midi_separate_ports:
++            title += " (inactive: not set to Separate)"
++        return "add_hw_port /graph/%s midi %i %s %i" % (symbol, int(is_output), title.replace(" ", "_"), index)
++
++    # Set which devices are Separate, by name, and the loopback. The rest are Shared.
++    @gen.coroutine
++    def set_midi_devices(self, separate, midi_loopback_enabled):
++        if midi_loopback_enabled is not None and self.midi_loopback_enabled != midi_loopback_enabled:
++            self.set_midi_devices_loopback_enabled(midi_loopback_enabled)
+ 
+-        # Current setup
+-        for port_symbol, port_alias, _ in self.midiports:
+-            port_aliases = port_alias.split(";",1)
+-            port_alias   = port_aliases[0]
+-            if len(port_aliases) != 1:
+-                out_ports[port_alias] = port_symbol
+-            full_ports[port_symbol] = port_alias
++        devices = OrderedDict()
++        for dev in self.get_midi_devices()[0]:
++            # a control surface is not ours to change
++            if dev['separate'] if dev['surface'] else dev['name'] in separate:
++                devices[dev['name']] = (dev['inputs'], dev['outputs'])
+ 
+-        # Extra MIDI Outs
+-        ports = get_jack_hardware_ports(False, True)
+-        for port in ports:
+-            if port.startswith("system_midi:"):
+-                alias = port[12:].replace(" (in)","")
+-            elif not port.startswith(("system:midi_", "nooice")):
+-                continue
+-            else:
+-                alias = get_jack_port_alias(port)
+-            if not alias:
+-                continue
+-            title = midi_port_alias_to_name(alias, True)
+-            out_ports[title] = port
++        if devices == self.midi_separate:
++            raise gen.Return(True)
+ 
+-        # Extra MIDI Ins
+-        ports = get_jack_hardware_ports(False, False)
+-        for port in ports:
+-            if port.startswith("system_midi:"):
+-                alias = port[12:].replace(" (out)","")
+-            elif not port.startswith(("system:midi_", "nooice")):
+-                continue
++        try:
++            looppad_midi.save(devices)
++        except OSError as e:
++            logging.exception(e)
++            raise gen.Return(False)
++
++        old_ports = self.midi_separate_ports
++        old_shown = self.midi_separate_symbols()
++        self.midi_separate = devices
++        self.midi_separate_ports = looppad_midi.ports(devices)
++        for symbol, info in old_ports.items():
++            self.midi_inactive_titles[symbol] = info[0]
++        shown = self.midi_separate_symbols()
++
++        added   = [s for s in self.midi_separate_ports if s not in old_ports]
++        changed = added + [s for s in old_ports if s not in self.midi_separate_ports]
++
++        # The router sees the file and makes the ports
++        ok = True
++        for symbol in added:
++            jackport = looppad_midi.symbol_to_jack(symbol)
++            for _ in range(60):
++                if get_jack_port_alias(jackport):
++                    break
++                yield gen.sleep(0.05)
+             else:
+-                alias = get_jack_port_alias(port)
+-            if not alias:
++                logging.error("[host] looppad-midi-router did not make port %s", jackport)
++                ok = False
++
++        # Draw the ports that came, went or changed state again, with their cables
++        for symbol in changed:
++            if symbol in old_shown:
++                self.msg_callback("remove_hw_port /graph/%s" % symbol)
++            if symbol in shown:
++                self.msg_callback(self.midi_separate_port_msg(symbol))
++
++        for port_from, port_to in list(self.connections):
++            if port_from[len("/graph/"):] not in changed and port_to[len("/graph/"):] not in changed:
+                 continue
+-            title = midi_port_alias_to_name(alias, True)
+-            if title in out_ports.keys():
+-                port = "%s;%s" % (port, out_ports[title])
+-            full_ports[port] = title
+-
+-        devsInUse = []
+-        devList = []
+-        names = {}
+-        midiportIds = tuple(i[0] for i in self.midiports)
+-        for port_id, port_alias in full_ports.items():
+-            devList.append(port_id)
+-            if port_id in midiportIds:
+-                devsInUse.append(port_id)
+-            names[port_id] = port_alias + (" (in+out)" if port_alias in out_ports else " (in)")
+-
+-        if self.midi_loopback_port is not None:
+-            devList.append(self.midi_loopback_port)
+-            names[self.midi_loopback_port] = "MIDI Loopback"
+-            if self.midi_loopback_enabled:
+-                devsInUse.append(self.midi_loopback_port)
++            if not self.midi_port_is_inactive(port_from, port_to):
++                self.send_notmodified("connect %s %s" % (self._fix_host_connection_port(port_from),
++                                                         self._fix_host_connection_port(port_to)))
++            self.msg_callback("connect %s %s" % (port_from, port_to))
+ 
+-        devList.sort()
+-        return (devsInUse, devList, names, self.midi_aggregated_mode)
++        raise gen.Return(ok)
+ 
+     def get_port_name_alias(self, portname):
+         alias = get_jack_port_alias(portname)
+@@ -6835,25 +6923,6 @@
+ 
+         return portname.split(":",1)[-1].title()
+ 
+-    # Set the selected MIDI devices, aggregated mode and loopback enabled
+-    @gen.coroutine
+-    def set_midi_devices(self, newDevs, midi_aggregated_mode, midi_loopback_enabled):
+-        # Change modes first
+-        if self.midi_aggregated_mode != midi_aggregated_mode:
+-            try:
+-                yield gen.Task(self.send_notmodified,
+-                               "feature_enable aggregated-midi {}".format(int(midi_aggregated_mode)))
+-            except Exception as e:
+-                raise e
+-            self.set_midi_devices_change_mode(midi_aggregated_mode)
+-
+-        if self.midi_loopback_enabled != midi_loopback_enabled:
+-            self.set_midi_devices_loopback_enabled(midi_loopback_enabled)
+-
+-        # If MIDI aggregated mode is off, we can handle device changes
+-        if not midi_aggregated_mode:
+-            self.set_midi_devices_separated(newDevs)
+-
+     def set_midi_devices_change_mode(self, midi_aggregated_mode):
+         # The other half of "aggregated is a property of the box": this covers
+         # the MIDI Ports dialog, where the mode is otherwise a user choice.
+@@ -6934,69 +7003,6 @@
+             self.remove_port_from_connections(self.midi_loopback_port)
+             self.msg_callback("remove_hw_port /graph/midi_loopback")
+ 
+-    # Will remove or add new JACK ports (in mod-ui) as needed
+-    def set_midi_devices_separated(self, newDevs):
+-        def add_port(name, title, isOutput):
+-            index = int(name[-1])
+-            title = title.replace("-","_").replace(" ","_")
+-
+-            if name.startswith("nooice"):
+-                index += 100
+-
+-            self.msg_callback("add_hw_port /graph/%s midi %i %s %i" % (name.split(":",1)[-1], int(isOutput), title, index))
+-
+-        def remove_port(name):
+-            removed_conns = []
+-
+-            for ports in self.connections:
+-                jackports = (self._fix_host_connection_port(ports[0]), self._fix_host_connection_port(ports[1]))
+-                if name not in jackports:
+-                    continue
+-                disconnect_jack_ports(jackports[0], jackports[1])
+-                removed_conns.append(ports)
+-
+-            for ports in removed_conns:
+-                self.connections.remove(ports)
+-                self.msg_callback("disconnect %s %s" % (ports[0], ports[1]))
+-
+-            self.msg_callback("remove_hw_port /graph/%s" % (name.split(":",1)[-1]))
+-
+-        midiportIds = tuple(i[0] for i in self.midiports)
+-
+-        # remove
+-        for i in reversed(range(len(self.midiports))):
+-            port_symbol, port_alias, _ = self.midiports[i]
+-            if port_symbol in newDevs:
+-                continue
+-
+-            if ";" in port_symbol:
+-                inp, outp = port_symbol.split(";",1)
+-                remove_port(inp)
+-                remove_port(outp)
+-            else:
+-                remove_port(port_symbol)
+-
+-            self.midiports.pop(i)
+-
+-        # add
+-        for port_symbol in newDevs:
+-            if port_symbol in midiportIds:
+-                continue
+-
+-            if ";" in port_symbol:
+-                inp, outp = port_symbol.split(";",1)
+-                title_in  = self.get_port_name_alias(inp)
+-                title_out = self.get_port_name_alias(outp)
+-                title     = title_in + ";" + title_out
+-                add_port(inp, title_in, False)
+-                add_port(outp, title_out, True)
+-
+-            else:
+-                title = self.get_port_name_alias(port_symbol)
+-                add_port(port_symbol, title, False)
+-
+-            self.midiports.append([port_symbol, title, []])
+-
+     def get_jack_source_port_name(self, actuator):
+         if actuator.startswith(HW_CV_PREFIX):
+             return "mod-spi2jack:" + actuator[len(HW_CV_PREFIX):]
+--- /dev/null
++++ b/mod/looppad_midi.py
+@@ -0,0 +1,130 @@
++# SPDX-License-Identifier: AGPL-3.0-or-later
++"""MIDI devices that are Separate: kept out of All MIDI In/Out, with ports of their own.
++
++The list is a setting of the unit, not of a pedalboard. looppad-midi-router, a
++JACK client, watches the file and keeps a permanent port for every port of every
++device in it, so a pedalboard can be cabled to a device that is not plugged in.
++It also makes the links to the hardware. Nothing here does.
++
++Devices go by name, so two of the same model are always one entry.
++"""
++
++import os
++import re
++from collections import OrderedDict
++
++SEPARATE_FILE = os.environ.get('LOOPPAD_MIDI_SEPARATE_FILE', "/data/config/midi_separate")
++IGNORE_FILE   = "/run/looppad-midi-ignore"
++SEQ_CLIENTS   = "/proc/asound/seq/clients"
++
++SYMBOL_PREFIX = "midi_separate_"
++JACK_PREFIX   = "looppad-midi-router:"
++
++# Not devices that anybody plugs in
++INTERNAL = ("Midi-Through", "Virtual-Raw-MIDI")
++
++# The router stops here too
++MAX_PER_DEVICE = 16
++
++def slug(name):
++    """The name inside a port name; slug() in looppad-midi-router.c makes the same."""
++    return re.sub(r"[^A-Za-z0-9-]", "_", name)
++
++def parse_alias(alias):
++    """(device, port number) of a hardware port, or None."""
++    m = re.match(r"alsa_pcm:(.+)/midi_(?:capture|playback)_(\d+)$", alias or "")
++    return (m.group(1), int(m.group(2))) if m else None
++
++def symbol_to_jack(symbol):
++    return JACK_PREFIX + symbol[len(SYMBOL_PREFIX):]
++
++def load():
++    """{device: (inputs, outputs)}"""
++    devices = OrderedDict()
++    try:
++        with open(SEPARATE_FILE, 'r') as fh:
++            for line in fh:
++                parts = line.rstrip("\n").split("\t")
++                if line.startswith("#") or len(parts) != 3:
++                    continue
++                devices[parts[0]] = (int(parts[1]), int(parts[2]))
++    except (OSError, ValueError):
++        pass
++    return devices
++
++def save(devices):
++    os.makedirs(os.path.dirname(SEPARATE_FILE), exist_ok=True)
++    tmp = SEPARATE_FILE + ".tmp"
++    with open(tmp, 'w') as fh:
++        fh.write("# Written by mod-ui: MIDI devices with ports of their own.\n"
++                 "# Name, inputs, outputs. looppad-midi-router watches this file.\n")
++        for name, (ins, outs) in devices.items():
++            fh.write("%s\t%d\t%d\n" % (name, ins, outs))
++        fh.flush()
++        os.fsync(fh.fileno())
++    os.rename(tmp, SEPARATE_FILE)
++
++def ports(devices):
++    """{symbol: (title, is_output, index)} of the permanent ports. An output is
++    one that the pedalboard sends to."""
++    ret = OrderedDict()
++    index = 10 # after All MIDI In/Out
++    for name in sorted(devices):
++        for is_output, kind, count in ((False, "capture",  devices[name][0]),
++                                       (True,  "playback", devices[name][1])):
++            for num in range(1, min(count, MAX_PER_DEVICE) + 1):
++                title = name.replace("-", " ")
++                if count > 1:
++                    title += " %d" % num
++                ret["%s%s_%s_%d" % (SYMBOL_PREFIX, kind, slug(name), num)] = (title, is_output, index)
++                index += 1
++    return ret
++
++def control_surfaces():
++    """Names of the plugged-in devices that padd keeps out of JACK, one per unit."""
++    try:
++        with open(IGNORE_FILE, 'r') as fh:
++            matches = [l.strip().lower() for l in fh if l.strip() and not l.startswith("#")]
++        with open(SEQ_CLIENTS, 'r', errors="replace") as fh:
++            names = re.findall(r'^Client +\d+ : "(.*)" \[Kernel', fh.read(), re.M)
++    except OSError:
++        return []
++    return [re.sub(r"[^A-Za-z0-9/_:()]", "-", n) for n in names if any(m in n.lower() for m in matches)]
++
++def is_control_surface(name):
++    try:
++        with open(IGNORE_FILE, 'r') as fh:
++            return any(l.strip().lower() in name.lower() for l in fh if l.strip() and not l.startswith("#"))
++    except OSError:
++        return False
++
++def device_list(input_aliases, output_aliases, separate):
++    """What the MIDI Ports window shows, from the aliases of the hardware ports
++    that are there now and the devices that are set to Separate."""
++    found = {}
++    for which, aliases in ((0, input_aliases), (1, output_aliases)):
++        for alias in aliases:
++            parsed = parse_alias(alias)
++            if parsed is None or parsed[0].startswith(INTERNAL):
++                continue
++            name, num = parsed
++            dev = found.setdefault(name, {'ports': [0, 0], 'units': [{}, {}]})
++            dev['ports'][which] = max(dev['ports'][which], num)
++            dev['units'][which][num] = dev['units'][which].get(num, 0) + 1
++
++    surfaces = control_surfaces()
++    ret = []
++    for name in sorted(set(found) | set(separate) | set(surfaces), key=str.lower):
++        dev  = found.get(name, {'ports': [0, 0], 'units': [{}, {}]})
++        kept = separate.get(name, (0, 0))
++        ret.append({
++            'name'     : name,
++            'title'    : name.replace("-", " "),
++            'units'    : max(list(dev['units'][0].values()) + list(dev['units'][1].values()) +
++                             [surfaces.count(name)]),
++            'inputs'   : max(dev['ports'][0], kept[0]),
++            'outputs'  : max(dev['ports'][1], kept[1]),
++            'separate' : name in separate,
++            'surface'  : is_control_surface(name),
++        })
++    return ret
+--- a/mod/session.py
++++ b/mod/session.py
+@@ -207,15 +207,13 @@
+ 
+         return bundlepath, newTitle
+ 
+-    # Get list of Hardware MIDI devices
+-    # returns (devsInUse, devList, names, midiAggregatedMode)
++    # Get the list of MIDI devices, and whether the loopback is on
+     def web_get_midi_device_list(self):
+-        return self.host.get_midi_ports()
++        return self.host.get_midi_devices()
+ 
+-    # Set the selected MIDI devices to @a newDevs
+-    # Will remove or add new JACK ports as needed
+-    def web_set_midi_devices(self, newDevs, midiAggregatedMode, midiLoopback):
+-        return self.host.set_midi_devices(newDevs, midiAggregatedMode, midiLoopback)
++    # Set which MIDI devices are Separate, and the loopback
++    def web_set_midi_devices(self, separate, midiLoopback):
++        return self.host.set_midi_devices(separate, midiLoopback)
+ 
+     # Send a ping to HMI and Websockets
+     def web_ping(self, callback):
+--- a/mod/webserver.py
++++ b/mod/webserver.py
+@@ -2092,12 +2092,10 @@
+ 
+ class JackGetMidiDevices(JsonRequestHandler):
+     def get(self):
+-        devsInUse, devList, names, midiAggregatedMode = SESSION.web_get_midi_device_list()
++        devices, midiLoopback = SESSION.web_get_midi_device_list()
+         self.write({
+-            "devsInUse": devsInUse,
+-            "devList"  : devList,
+-            "names"    : names,
+-            "midiAggregatedMode": midiAggregatedMode
++            "devices": devices,
++            "midiLoopback": midiLoopback,
+         })
+ 
+ class JackSetMidiDevices(JsonRequestHandler):
+@@ -2105,11 +2103,8 @@
+     @gen.engine
+     def post(self):
+         data = json.loads(self.request.body.decode("utf-8", errors="ignore"))
+-        devs = data['devs']
+-        mode = data['midiAggregatedMode']
+-        loop = data['midiLoopback']
+-        SESSION.web_set_midi_devices(devs, mode, loop)
+-        self.write(True)
++        ok = yield SESSION.web_set_midi_devices(data['separate'], data['midiLoopback'])
++        self.write(ok)
+ 
+ class FavoritesAdd(JsonRequestHandler):
+     def post(self):

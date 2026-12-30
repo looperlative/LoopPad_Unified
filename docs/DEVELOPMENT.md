@@ -111,14 +111,16 @@ Plug in a class-compliant USB MIDI interface and it is in the graph immediately.
 There are no MIDI jacks on the LP1 itself — USB is the way in and out. (On the
 Pisound variant its DIN sockets work too, with nothing extra to do.)
 
-**Every source is merged into one `All MIDI In`**, and a pedalboard connects a
-plugin to that rather than to a named device. Aggregated MIDI is the only mode
-here — the per-device alternative loses its connections whenever the device set
-changes, which is every gig. Nothing to switch on: controllers can come and go
-mid-set and the pedalboard keeps working.
+**Devices are Shared unless you say otherwise**: they are all merged into one
+`All MIDI In`, and a pedalboard connects a plugin to that. Nothing to switch on:
+controllers can come and go mid-set and the pedalboard keeps working. A device
+that must not be mixed with the rest can be set to **Separate** in the **MIDI
+Ports** window. It then has ports of its own on every pedalboard, plugged in or
+not, reaches only the pedals cabled to them, and never moves a control or sets
+the tempo.
 
 **Clock in:** open the transport box and set **Sync Mode → MIDI**, and the tempo
-follows MIDI beat clock arriving on any MIDI input — start, stop and continue
+follows MIDI beat clock arriving from any Shared device — start, stop and continue
 included. Delays, modulation and anything else that asks the host for tempo then
 run in time with whatever is driving the clock. The setting survives a reboot.
 Clock *out* is not implemented. Every route a clock can and cannot take is in
@@ -131,7 +133,7 @@ MIDI controller. Reboot after changing that — the audio server decides who own
 a MIDI device when it first sees it.
 
 See [`Buildroot/README.md`](../Buildroot/README.md) for how the chain is put
-together, why aggregated mode is the only one, and for the one feature that
+together, how Shared and Separate devices work, and for the one feature that
 cannot work in this image (Ableton Link).
 
 **The effects ship in the image, in `/usr/lib/lv2`.** They are cross-compiled

@@ -77,10 +77,14 @@ mkdir -p /root/.ssh
 chmod 600 /root/.ssh/authorized_keys
 
 if [ -f /boot/authorized_keys ] && [ -d /data/config ]; then
-    if ! cmp -s /boot/authorized_keys /data/config/authorized_keys; then
-        cat /boot/authorized_keys >> /data/config/authorized_keys 2>/dev/null || true
-        chmod 600 /data/config/authorized_keys 2>/dev/null || true
-    fi
+    # Only the keys that are not there yet: the saved list can hold others too,
+    # such as those made on the web page, and must not grow at every start.
+    while read -r key || [ -n "${key}" ]; do
+        [ -n "${key}" ] || continue
+        grep -qxF -e "${key}" /data/config/authorized_keys 2>/dev/null \
+            || echo "${key}" >> /data/config/authorized_keys
+    done < /boot/authorized_keys 2>/dev/null || true
+    chmod 600 /data/config/authorized_keys 2>/dev/null || true
 fi
 
 for f in /etc/ssh/authorized_keys.root /data/config/authorized_keys /boot/authorized_keys; do

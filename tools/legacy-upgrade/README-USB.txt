@@ -44,7 +44,8 @@ UPGRADING
 6. The LoopPad restarts and comes up as usual, on the new release. Leave it
    switched on for one more minute: it is checking that everything works, and
    only then makes the new release permanent. Then remove the stick. Done.
-   (Leaving it in does no harm: a LoopPad that runs this release ignores it.)
+   Do not leave it in: if you install another release later, a LoopPad that
+   finds this stick puts this release back.
 
 If nothing happens at all when you plug the stick in, the files are probably
 inside a folder on the stick (see step 2), or the stick is not FAT32, or (on

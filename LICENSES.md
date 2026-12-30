@@ -7,6 +7,7 @@ license file next to it, always decides.
 |---|---|---|
 | Build system, scripts and image configuration, unless listed below | GPL-2.0-or-later, [`LICENSE`](LICENSE) | Robert Amstadt |
 | `Buildroot/package/looppad-pad` (`padd`, the pad and Launchpad program) | LGPL-2.1-or-later | Robert Amstadt |
+| `Buildroot/package/looppad-midi-router` | LGPL-2.1-or-later | Robert Amstadt |
 | `Buildroot/package/looppad-soundcard` (kernel driver) | GPL-2.0 | Robert Amstadt |
 | `Buildroot/package/looppad-growdata` | LGPL-3.0-or-later | Robert Amstadt |
 | `Buildroot/package/mod-ui/*.patch` | AGPL-3.0-or-later, as mod-ui | MOD Audio; changes by Robert Amstadt |

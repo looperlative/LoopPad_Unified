@@ -1,0 +1,481 @@
+From: LoopPad_Jack
+Subject: [PATCH] leave the links to hardware to looppad-midi-router
+
+Both clients attached themselves to every hardware MIDI port they saw. A device
+can now be set to Separate, which means that All MIDI In and Out must not touch
+it, and which device that is can change at any time. Three clients each deciding
+for themselves would have to agree at every moment, so one of them decides:
+looppad-midi-router makes all the links between hardware and these two ports,
+and they only copy what arrives.
+
+That also ends a fault. The checks for a port to stay off (Midi Through, the
+virmidi loopback, a device owned by a plugin) read the port's alias, and ran in
+the port registration callback. jack2 calls that for an internal client from
+inside jack_port_register(), and its ALSA bridge sets the alias on the next
+line, so for a device plugged in later there was no name to check yet, and the
+broadcaster would attach to it: an APC mini mk2 back on All MIDI Out after a
+replug. The router waits for the name.
+
+This replaces three patches that worked on the code removed here:
+0002-exclude-loopbacks-on-hotplug-not-just-at-startup,
+0003-broadcaster-free-each-scheduled-connection and
+0004-broadcaster-keep-off-devices-a-plugin-already-owns.
+
+The supervisor thread is left with one job, to report dropped events.
+
+diff -ru a/src/midi-broadcaster.c b/src/midi-broadcaster.c
+--- a/src/midi-broadcaster.c
++++ b/src/midi-broadcaster.c
+@@ -1,93 +1,18 @@
+ #include "midi-broadcaster.h"
+ 
++#include <time.h>
+ #include <unistd.h>
+ 
+-/* port flags to connect to */
+-static const int target_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsInput;
+-
+-/**
+- * Add a port_id to the waiting queue.
+- * It is a producer in the realtime context.
+- */
+-void push_back(jack_ringbuffer_t *queue, const char *port_name) {
+-  if (queue == NULL) {
+-    fprintf(stderr, "Could not schedule port connection.\n");
+-  } else {
+-
+-    // Check if there is space to write
+-    size_t write_space = jack_ringbuffer_write_space(queue);
+-    uint16_t len = strlen(port_name) + 1;
+-    if (write_space >= sizeof(port_name_t) + len) {
+-      jack_ringbuffer_write(queue, (const char*)&len, sizeof(uint16_t));
+-      jack_ringbuffer_write(queue, port_name, len);
+-    } else {
+-      fprintf(stderr, "Could not schedule port connection.\n");
+-    }
+-  }
+-}
+-
+-
+ /**
+- * Return the next port_id or NULL if empty.
++ * Say how many events the process callback had to drop since the last time.
+  */
+-port_name_t *next(jack_ringbuffer_t *queue) {
+-  if (queue == NULL) {
+-    fprintf(stderr, "Queue memory problem.\n");
+-    return NULL;
+-  }
+-
+-  uint16_t len;
+-  if (jack_ringbuffer_read(queue,
+-                           (char*)&len,
+-                           sizeof(uint16_t)) != sizeof(uint16_t)) {
+-    return NULL;
+-  }
+-
+-  port_name_t *source = malloc(sizeof(port_name_t) + jack_port_name_size());
+-  if (source == NULL) {
+-    jack_ringbuffer_read_advance(queue, len);
+-    fprintf(stderr, "Queue memory problem.\n");
+-    return NULL;
+-  }
+-
+-  source->len = len;
+-  jack_ringbuffer_read(queue, source->name, len);
+-  return source;
+-}
+-
+-/**
+- * Connect any outstanding Jack ports.
+- * It is a consumer in the non-realtime context.
+- */
+-void handle_scheduled_connections(midi_broadcaster_t *const mm) {
+-  // Check if there are connections scheduled.
+-  port_name_t *source;
+-
+-  /* Whatever the process callback could not write since we last looked. This
+-     is the only place it is safe to say so. */
++static void report_dropped(midi_broadcaster_t *const mm) {
+   const uint32_t dropped = mm->dropped;
+   if (dropped != mm->dropped_reported) {
+     fprintf(stderr, "%u MIDI event(s) dropped, output buffer full.\n",
+             dropped - mm->dropped_reported);
+     mm->dropped_reported = dropped;
+   }
+-
+-  while ((source = next(mm->ports_to_connect)) != NULL) {
+-    int result;
+-    result = jack_connect(mm->client, jack_port_name(mm->ports[PORT_OUT]), source->name);
+-    switch(result) {
+-    case 0:
+-      // Fine.
+-      break;
+-    case EEXIST:
+-      fprintf(stderr, "Connection exists.\n");
+-      break;
+-    default:
+-      fprintf(stderr, "Could not connect port.\n");
+-      break;
+-    }
+-  }
+-  free(source);
+ }
+ 
+ 
+@@ -126,39 +51,18 @@
+ }
+ 
+ 
+-static void port_registration_callback(jack_port_id_t port_id, int is_registered, void *arg)
+-{
+-  midi_broadcaster_t *const mm = (midi_broadcaster_t *const) arg;
+-
+-  // If there is a new port of type MIDI input we connect it to our
+-  // output port.
+-  if (is_registered) {
+-    jack_port_t *source = jack_port_by_id(mm->client, port_id);
+-    // Check if MIDI input
+-    if ((jack_port_flags(source) & target_port_flags) == target_port_flags) {
+-      const char *const ptype = jack_port_type(source);
+-      if (ptype && strcmp(ptype, JACK_DEFAULT_MIDI_TYPE) == 0) {
+-
+-        // We can't call jack_connect here in the callback,
+-        // Schedule the connection for later.
+-        push_back(mm->ports_to_connect, jack_port_name(source));
+-        sem_post(&mm->sem);
+-      }
+-    }
+-  }
+-  return;
+-}
+-
+-
+ /**
+- * `Supervise` handles the non-realtime port connections.
++ * `Supervise` does what the process callback must not: write to stderr.
+  */
+ void *supervise(void *arg) {
+   midi_broadcaster_t *const mm = (midi_broadcaster_t *const) arg;
+ 
+   while (mm->do_exit == false) {
+-    handle_scheduled_connections(mm);
+-    sem_wait(&mm->sem);
++    struct timespec until;
++    clock_gettime(CLOCK_REALTIME, &until);
++    until.tv_sec += 5;
++    sem_timedwait(&mm->sem, &until);
++    report_dropped(mm);
+   }
+   return NULL;
+ }
+@@ -194,14 +98,8 @@
+   jack_port_set_alias(mm->ports[PORT_IN], "MIDI in");
+   jack_port_set_alias(mm->ports[PORT_OUT], "MIDI out");
+ 
+-  // Create the ringbuffer (single-producer/single-consumer) for scheduled port connections.
+-  // It contains elements of type `port_name_t`.
+-  const int queue_size = (jack_port_name_size() + sizeof(port_name_t)) * 64;
+-  mm->ports_to_connect = jack_ringbuffer_create(queue_size);
+-
+   // Set callbacks
+   jack_set_process_callback(client, process_callback, mm);
+-  jack_set_port_registration_callback(client, port_registration_callback, mm);
+ 
+   // Init the connection supervisor worker thread
+   sem_init(&mm->sem, 0, 0);
+@@ -219,30 +117,6 @@
+     return EXIT_FAILURE;
+   }
+ 
+-  const char **const ports = jack_get_ports(client, "", JACK_DEFAULT_MIDI_TYPE, target_port_flags);
+-  if (ports != NULL)
+-  {
+-    char  aliases[2][320];
+-    char* aliasesptr[2] = { aliases[0], aliases[1] };
+-    const char* const ourportname = jack_port_name(mm->ports[PORT_OUT]);
+-
+-    for (int i=0; ports[i] != NULL; ++i) {
+-      if (strncmp(ports[i], "system_midi:Midi Through", 24) == 0)
+-        continue;
+-
+-      if (strncmp(ports[i], "system:midi_playback_", 21) == 0 || strncmp(ports[i], "system_midi:playback_", 21) == 0) {
+-        if (jack_port_get_aliases(jack_port_by_name(client, ports[i]), aliasesptr) > 0) {
+-          if (strncmp(aliases[0], "alsa_pcm:Midi-Through/", 22) == 0) {
+-            continue;
+-          }
+-        }
+-      }
+-      jack_connect(client, ourportname, ports[i]);
+-    }
+-
+-    jack_free(ports);
+-  }
+-
+   return 0;
+ }
+ 
+@@ -261,7 +135,6 @@
+   sem_post(&mm->sem);
+   pthread_join(mm->connection_supervisor, NULL);
+   sem_destroy(&mm->sem);
+-  jack_ringbuffer_free(mm->ports_to_connect);
+ 
+   free(mm);
+ }
+diff -ru a/src/midi-broadcaster.h b/src/midi-broadcaster.h
+--- a/src/midi-broadcaster.h
++++ b/src/midi-broadcaster.h
+@@ -7,7 +7,6 @@
+ #include <string.h>
+ #include <jack/jack.h>
+ #include <jack/midiport.h>
+-#include <jack/ringbuffer.h>
+ #include <pthread.h>
+ #include <stdbool.h>
+ 
+@@ -19,15 +18,9 @@
+     PORT_ARRAY_SIZE // this is not used as a port index
+ };
+ 
+-typedef struct PORT_NAME_T {
+-  uint16_t len;
+-  char name[];
+-} port_name_t;
+-
+ typedef struct MIDI_BROADCASTER_T {
+   jack_client_t *client;
+   jack_port_t *ports[PORT_ARRAY_SIZE];
+-  jack_ringbuffer_t *ports_to_connect;
+ 
+   /* Bumped by the process callback when jack_midi_event_write() refuses an
+      event, and reported by the supervisor thread. A plain uint32_t on purpose:
+diff -ru a/src/midi-merger.c b/src/midi-merger.c
+--- a/src/midi-merger.c
++++ b/src/midi-merger.c
+@@ -1,94 +1,18 @@
+ #include "midi-merger.h"
+ 
++#include <time.h>
+ #include <unistd.h>
+ 
+-/* port flags to connect to */
+-static const int target_port_flags = JackPortIsTerminal|JackPortIsPhysical|JackPortIsOutput;
+-
+-/**
+- * Add a port_id to the waiting queue.
+- * It is a producer in the realtime context.
+- */
+-void push_back(jack_ringbuffer_t *queue, const char *port_name) {
+-  if (queue == NULL) {
+-    fprintf(stderr, "Could not schedule port connection.\n");
+-  } else {
+-
+-    // Check if there is space to write
+-    size_t write_space = jack_ringbuffer_write_space(queue);
+-    uint16_t len = strlen(port_name) + 1;
+-    if (write_space >= sizeof(port_name_t) + len) {
+-      jack_ringbuffer_write(queue, (const char*)&len, sizeof(uint16_t));
+-      jack_ringbuffer_write(queue, port_name, len);
+-    } else {
+-      fprintf(stderr, "Could not schedule port connection.\n");
+-    }
+-  }
+-}
+-
+-
+-/**
+- * Return the next port_id or NULL if empty.
+- */
+-port_name_t *next(jack_ringbuffer_t *queue) {
+-  if (queue == NULL) {
+-    fprintf(stderr, "Queue memory problem.\n");
+-    return NULL;
+-  }
+-
+-  uint16_t len;
+-  if (jack_ringbuffer_read(queue,
+-                           (char*)&len,
+-                           sizeof(uint16_t)) != sizeof(uint16_t)) {
+-    return NULL;
+-  }
+-
+-  port_name_t *source = malloc(sizeof(port_name_t) + jack_port_name_size());
+-  if (source == NULL) {
+-    jack_ringbuffer_read_advance(queue, len);
+-    fprintf(stderr, "Queue memory problem.\n");
+-    return NULL;
+-  }
+-
+-  source->len = len;
+-  jack_ringbuffer_read(queue, source->name, len);
+-  return source;
+-}
+-
+-
+ /**
+- * Connect any outstanding Jack ports.
+- * It is a consumer in the non-realtime context.
++ * Say how many events the process callback had to drop since the last time.
+  */
+-void handle_scheduled_connections(midi_merger_t *const mm) {
+-  // Check if there are connections scheduled.
+-  port_name_t *source;
+-
+-  /* Whatever the process callback could not write since we last looked. This
+-     is the only place it is safe to say so. */
++static void report_dropped(midi_merger_t *const mm) {
+   const uint32_t dropped = mm->dropped;
+   if (dropped != mm->dropped_reported) {
+     fprintf(stderr, "%u MIDI event(s) dropped, output buffer full.\n",
+             dropped - mm->dropped_reported);
+     mm->dropped_reported = dropped;
+   }
+-
+-  while ((source = next(mm->ports_to_connect)) != NULL) {
+-    int result;
+-    result = jack_connect(mm->client, source->name, jack_port_name(mm->ports[PORT_IN]));
+-    switch(result) {
+-    case 0:
+-      // Fine.
+-      break;
+-    case EEXIST:
+-      fprintf(stderr, "Connection exists.\n");
+-      break;
+-    default:
+-      fprintf(stderr, "Could not connect port.\n");
+-      break;
+-    }
+-    free(source);
+-  }
+ }
+ 
+ 
+@@ -127,40 +51,18 @@
+ }
+ 
+ 
+-static void port_registration_callback(jack_port_id_t port_id, int is_registered, void *arg)
+-{
+-  midi_merger_t *const mm = (midi_merger_t *const) arg;
+-
+-  // If there is a new port of type MIDI output we connect it to our
+-  // input port.
+-  if (is_registered) {
+-    jack_port_t *source = jack_port_by_id(mm->client, port_id);
+-
+-    // Check if MIDI output
+-    if ((jack_port_flags(source) & target_port_flags) == target_port_flags) {
+-      const char *const ptype = jack_port_type(source);
+-      if (ptype && strcmp(ptype, JACK_DEFAULT_MIDI_TYPE) == 0) {
+-
+-        // We can't call jack_connect here in the callback,
+-        // Schedule the connection for later.
+-        push_back(mm->ports_to_connect, jack_port_name(source));
+-        sem_post(&mm->sem);
+-      }
+-    }
+-  }
+-  return;
+-}
+-
+-
+ /**
+- * `Supervise` handles the non-realtime port connections.
++ * `Supervise` does what the process callback must not: write to stderr.
+  */
+ void *supervise(void *arg) {
+   midi_merger_t *const mm = (midi_merger_t *const) arg;
+ 
+   while (mm->do_exit == false) {
+-    handle_scheduled_connections(mm);
+-    sem_wait(&mm->sem);
++    struct timespec until;
++    clock_gettime(CLOCK_REALTIME, &until);
++    until.tv_sec += 5;
++    sem_timedwait(&mm->sem, &until);
++    report_dropped(mm);
+   }
+   return NULL;
+ }
+@@ -196,14 +98,8 @@
+   jack_port_set_alias(mm->ports[PORT_IN], "MIDI in");
+   jack_port_set_alias(mm->ports[PORT_OUT], "MIDI out");
+ 
+-  // Create the ringbuffer (single-producer/single-consumer) for scheduled port connections.
+-  // It contains elements of type `port_name_t`.
+-  const int queue_size = (jack_port_name_size() + sizeof(port_name_t)) * 64;
+-  mm->ports_to_connect = jack_ringbuffer_create(queue_size);
+-
+   // Set callbacks
+   jack_set_process_callback(client, process_callback, mm);
+-  jack_set_port_registration_callback(client, port_registration_callback, mm);
+ 
+   // Init the connection supervisor worker thread
+   sem_init(&mm->sem, 0, 0);
+@@ -221,30 +117,6 @@
+     return EXIT_FAILURE;
+   }
+ 
+-  const char **const ports = jack_get_ports(client, "", JACK_DEFAULT_MIDI_TYPE, target_port_flags);
+-  if (ports != NULL)
+-  {
+-    char  aliases[2][320];
+-    char* aliasesptr[2] = { aliases[0], aliases[1] };
+-    const char* const ourportname = jack_port_name(mm->ports[PORT_IN]);
+-
+-    for (int i=0; ports[i] != NULL; ++i) {
+-      if (strncmp(ports[i], "system_midi:Midi Through", 24) == 0)
+-        continue;
+-
+-      if (strncmp(ports[i], "system:midi_capture_", 20) == 0 || strncmp(ports[i], "system_midi:capture_", 20) == 0) {
+-        if (jack_port_get_aliases(jack_port_by_name(client, ports[i]), aliasesptr) > 0) {
+-          if (strncmp(aliases[0], "alsa_pcm:Midi-Through/", 22) == 0) {
+-            continue;
+-          }
+-        }
+-      }
+-      jack_connect(client, ports[i], ourportname);
+-    }
+-
+-    jack_free(ports);
+-  }
+-
+   return 0;
+ }
+ 
+@@ -263,7 +135,6 @@
+   sem_post(&mm->sem);
+   pthread_join(mm->connection_supervisor, NULL);
+   sem_destroy(&mm->sem);
+-  jack_ringbuffer_free(mm->ports_to_connect);
+ 
+   free(mm);
+ }
+diff -ru a/src/midi-merger.h b/src/midi-merger.h
+--- a/src/midi-merger.h
++++ b/src/midi-merger.h
+@@ -7,7 +7,6 @@
+ #include <string.h>
+ #include <jack/jack.h>
+ #include <jack/midiport.h>
+-#include <jack/ringbuffer.h>
+ #include <pthread.h>
+ #include <stdbool.h>
+ 
+@@ -19,15 +18,9 @@
+     PORT_ARRAY_SIZE // this is not used as a port index
+ };
+ 
+-typedef struct PORT_NAME_T {
+-  uint16_t len;
+-  char name[];
+-} port_name_t;
+-
+ typedef struct MIDI_MERGER_T {
+   jack_client_t *client;
+   jack_port_t *ports[PORT_ARRAY_SIZE];
+-  jack_ringbuffer_t *ports_to_connect;
+ 
+   /* Bumped by the process callback when jack_midi_event_write() refuses an
+      event, and reported by the supervisor thread. A plain uint32_t on purpose:

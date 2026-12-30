@@ -23,7 +23,7 @@
 # this does - verified on the wedged device before this script was written.
 #
 # The routing and plugin fixes that removed the suspected trigger are elsewhere
-# (mod-host patch 0011, mod-midi-merger patch 0004, /etc/looppad-midi-owned).
+# (mod-host patch 0011, looppad-midi-router, /etc/looppad-midi-owned).
 # This is the safety net under them: the trigger was inferred, not proved, and a
 # box that heals itself is worth having either way. A reset appearing in the log
 # means that inference was wrong - and the snapshot written next to it is the

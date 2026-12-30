@@ -1,0 +1,11 @@
+config BR2_PACKAGE_LOOPPAD_MIDI_ROUTER
+	bool "looppad-midi-router"
+	depends on BR2_PACKAGE_MOD_MIDI_MERGER
+	help
+	  looppad-midi-router, a JACK internal client that decides where every
+	  hardware MIDI port goes: into All MIDI In/Out (mod-midi-merger and
+	  mod-midi-broadcaster), or, for a device listed in
+	  /data/config/midi_separate, to permanent ports of its own that a
+	  pedalboard can be cabled to whether or not the device is plugged in.
+
+	  mod-host loads it at startup.

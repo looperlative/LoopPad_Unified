@@ -133,6 +133,7 @@ BR2_PACKAGE_JALV=y
 BR2_PACKAGE_MOD_HOST=y
 BR2_PACKAGE_MOD_UI=y
 BR2_PACKAGE_MOD_MIDI_MERGER=y
+BR2_PACKAGE_LOOPPAD_MIDI_ROUTER=y
 # mod-ui Python deps. NOTE: python-tornado4 (4.3) is required and is mutually
 # exclusive with BR2_PACKAGE_PYTHON_TORNADO (6.x) - see package/python-tornado4.
 BR2_PACKAGE_PYTHON3=y

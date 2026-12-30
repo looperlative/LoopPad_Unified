@@ -14,4 +14,5 @@ source "$BR2_EXTERNAL_LOOPPAD_JACK_PATH/package/python-aggdraw/Config.in"
 source "$BR2_EXTERNAL_LOOPPAD_JACK_PATH/package/mod-host/Config.in"
 source "$BR2_EXTERNAL_LOOPPAD_JACK_PATH/package/mod-ui/Config.in"
 source "$BR2_EXTERNAL_LOOPPAD_JACK_PATH/package/mod-midi-merger/Config.in"
+source "$BR2_EXTERNAL_LOOPPAD_JACK_PATH/package/looppad-midi-router/Config.in"
 endmenu

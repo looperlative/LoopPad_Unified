@@ -28,8 +28,11 @@ USB/DIN MIDI in
 `mod-host` registers the global client port `midi_in` (`effects.c:4070`) and
 connects the merger straight into it at startup (`effects.c:4606`). The merger
 and broadcaster are force-loaded before the mode probe by
-`patches/mod-host/0010-effects-load-the-aggregated-midi-clients-at-startup.patch`,
-which is what makes aggregated mode the state a fresh boot comes up in.
+`patches/mod-host/0010-effects-load-the-aggregated-midi-clients-at-startup.patch`.
+
+**Only a Shared device can set the tempo.** One that is set to Separate in the
+MIDI Ports window is kept out of the merger, so its clock reaches only the pedals
+it is cabled to.
 
 The global process callback parses the clock **only when
 `g_transport_sync_mode == TRANSPORT_SYNC_MIDI`** (`effects.c:2630`) — the web
@@ -85,7 +88,7 @@ drops per-*device* arcs on load, not plugin-to-plugin ones.
 
 To send that clock off the box, cable the plugin's MIDI out to `All MIDI Out`
 (`mod-midi-broadcaster`), which writes to every hardware playback port except
-those listed in `/etc/looppad-midi-owned` — devices a plugin drives directly
+Separate devices and those listed in `/etc/looppad-midi-owned` — devices a plugin drives directly
 through a `midi_out_<tag>` port, currently just the APC. See **Addressing one
 device anyway** in [`Buildroot/README.md`](Buildroot/README.md). A clock cabled
 to `All MIDI Out` therefore does not reach the APC, which is correct: it is a

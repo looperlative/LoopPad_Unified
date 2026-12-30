@@ -582,8 +582,13 @@ kind of thing that looks optional until nothing works:
    slave driver by name — see the history of this branch if you are comparing
    against the jack1 tree.
 
-3. One patch to jack2, in `board/looppad_jack/patches/jack2/`: the MIDI-device
-   ignore list described under "Who owns the Launchpad" below.
+3. Three patches to jack2, in `board/looppad_jack/patches/jack2/`:
+   - `0001`: the MIDI-device ignore list described under "Who owns the
+     Launchpad" below.
+   - `0002`: real-time threads go on the cores in `JACK_RT_CPUS`.
+   - `0003`: copy only the used part of the connection graph. JACK copied all
+     18 MB of it for every port or cable made or removed, about 11 ms that
+     starved the audio cores of memory, so every such change clicked.
 
 **jack2 needs far less patching here than jack1 did, and it is worth recording
 why, because two of the three jack1 patches are gone rather than forgotten.**
@@ -706,12 +711,11 @@ device claimed by both or by neither.
 
 Set `JACK_MIDI_IGNORE_FILE` to test this without the hardware.
 
-This is also what keeps the Launchpad away from `mod-midi-merger`, which
-otherwise attaches itself to every MIDI capture port it can see. A port that is
-never registered cannot be grabbed, so the merger needs no rule about the
+This is also what keeps the Launchpad out of `All MIDI In`. A port that is never
+registered cannot be linked, so `looppad-midi-router` needs no rule about the
 Launchpad — and must not have one, or it would also exclude the device when
-`launchpad_enabled=0`, which is exactly when it *should* be aggregated like any
-other controller. See "All MIDI In" below.
+`launchpad_enabled=0`, which is exactly when it *should* be treated like any
+other controller. See "Shared and Separate MIDI devices" below.
 
 **Toggling the setting needs a reboot to change the MIDI role.** `padd` restarts
 itself and mod-ui, which is enough for the button list, but jackd decides who
@@ -805,94 +809,101 @@ Worth knowing before spending an afternoon on it:
   completely silent. The menu entry is removed by
   `package/mod-ui/0004-transport-drop-the-unavailable-ableton-link-mode.patch`.
 
-Aggregated MIDI used to be the second entry. It works now — see below.
+### Shared and Separate MIDI devices
 
-### All MIDI In, and why this box has no per-device MIDI ports
+Every MIDI device is one or the other, **for the whole unit**, set in the web
+page's **MIDI Ports** window:
 
-**Aggregated MIDI is the only mode here.** There is one `All MIDI In` and one
-`All MIDI Out`, every MIDI source is merged into the first, and a pedalboard
-connects a plugin to that rather than to a device.
+| | Shared (the default) | Separate |
+|---|---|---|
+| on the pedalboard | `All MIDI In` / `All MIDI Out` | ports of its own, in and out |
+| assigned controls, program changes, tempo | yes | never |
+| reaches | what is cabled to `All MIDI In` | what is cabled to its port |
+| while unplugged | nothing to see | ports and cables stay |
 
-This is not a preference. Separated mode — upstream's default, and what this
-image ran until the `mod-midi-merger` package was added — stores each connection
-against a device *name*, and loses them:
+Separate is for two controllers that send the same message on the same channel,
+meant for different pedals. After the merger nothing can tell them apart.
 
-- `Addressings.load()` drops any addressing whose actuator is missing, and the
-  next save makes that permanent. Same shape of bug, keyed on device name
-  instead of actuator uri, applies to the MIDI ports.
-- `mod/host.py`'s `load()` registers a live MIDI input **only if its name is
-  already in the bundle**. So a controller that is new to the pedalboard cannot
-  be added by connecting it and saving: the load that precedes the save has
-  already dropped it. That is a closed loop, and it is why a re-made connection
-  kept vanishing on every restart no matter how often it was saved.
-- Devices that are absent at load time come back as dead references. One
-  pedalboard here carried `SINCO MIDI 2` and four Morningstar ports that could
-  never match again.
+**Two of the same model are always together**, both Shared or both on one set of
+Separate ports. They report the same name, and the name is all there is to go by
+that does not depend on which USB socket was used.
 
-None of that survives contact with a stage, where controllers are plugged and
-unplugged between songs and nobody has a laptop. Aggregated mode has no
-per-device state to lose: the merger attaches itself to any MIDI capture port
-that appears, so one `All MIDI In` keeps working while the device set changes
-underneath it. The dedicated LP1 software on this same hardware has always
-worked this way.
+**How it works.** `looppad-midi-router` (`package/looppad-midi-router`) is a JACK
+internal client that mod-host loads with the merger and the broadcaster, and it
+makes *every* link between hardware and the graph:
 
-**Getting into the mode at boot.** The merger and broadcaster are JACK internal
-clients, and upstream loads them only when mod-ui asks for a mode change — so a
-fresh boot always probes for them, finds nothing, and comes up separated.
-`patches/mod-host/0010-effects-load-the-aggregated-midi-clients-at-startup.patch`
-loads them before the probe. That also avoids a race worth knowing about:
-`load()` is a plain function, not a coroutine, so it queues `feature_enable
-aggregated-midi` and then immediately acts as though it had been answered. If
-the mode never has to change at boot, the race is never entered.
+```
+Shared:    system:midi_capture_N -> mod-midi-merger:in
+           mod-midi-broadcaster:out -> system:midi_playback_N
+Separate:  system:midi_capture_N -> looppad-midi-router:capture_<device>_<n>_hw
+                                    looppad-midi-router:capture_<device>_<n> -> pedalboard
+           and the same the other way for playback
+```
 
-`package/mod-ui/0005-host-aggregated-midi-is-the-only-mode.patch` then stops
-anything switching back — a pedalboard's stored `midi_separated_mode` is ignored
-rather than adopted, because otherwise loading an old bundle unloads the merger
-and leaves every hotplugged controller unrouted. Per-device arcs left in old
-bundles are dropped on load rather than resurrected as raw hardware connections.
-It replaces an earlier patch that clamped the mode *off*, which was right while
-the merger could not exist.
+The Separate ports are **permanent**: they are made from the list in
+`/data/config/midi_separate` (written by mod-ui, watched with inotify), not from
+what is plugged in. A pedalboard is cabled to those, so loading and saving it
+never depend on the hardware, and the router links a device whenever it appears.
+In a bundle they are `midi_separate_capture_<device>_<n>` and
+`midi_separate_playback_<device>_<n>`.
 
-**What the merger attaches to, and what it must not.** Upstream's own rules are
-looser than its README claims — there is no `effect_` test in the code, and the
-Midi Through exclusion exists only in the startup sweep, so anything registering
-later was wired in unfiltered. `package/mod-midi-merger/0002-*.patch` applies the
-same predicate to both paths, and adds one exclusion of its own:
+mod-host's own input is connected to the merger and Midi Through only, which is
+why a Separate device cannot move a control, change a pedalboard or set the
+tempo. Nothing filters it; it is simply not there.
 
-| device | merger reads it | broadcaster writes it |
+**A pedalboard with cables to a device that is Shared on this unit** keeps them,
+on a port marked inactive. They work once the device is set to Separate.
+
+**This replaces upstream's two modes.** Aggregated mode is what Shared is.
+Separated mode, upstream's default, gave a pedalboard the hardware's own ports
+and lost the cables whenever a device was missing: `load()` registered a device
+only if its name was already in the bundle, so a new controller could not be
+added by connecting and saving it, and a save while one was unplugged dropped
+its cables for good. mod-host now refuses to leave aggregated mode
+(`patches/mod-host/0013-*`). Per-device cables in bundles from before that
+(`midi_capture_N`) are dropped on load, as those names mean nothing by now.
+
+**Getting into the mode at boot.** The merger, the broadcaster and the router are
+JACK internal clients, and upstream loads the first two only when mod-ui asks for
+a mode change, so a fresh boot would find no merger and come up separated.
+`patches/mod-host/0010-*` and `0013-*` load them before the probe.
+
+**What the router links, and what it must not:**
+
+| device | All MIDI In reads it | All MIDI Out writes it |
 |---|---|---|
 | pisound DIN, USB controllers | yes | yes |
 | Midi Through | no | no |
-| VirMIDI (`Virtual Raw MIDI 3-0`) | **yes** | **no** |
-| Launchpad, while padd owns it | never registers as a JACK port at all | — |
+| VirMIDI (`Virtual Raw MIDI 3-0`, or another number if card 3 was taken) | **yes** | **no** |
+| Launchpad, while padd owns it | never registers as a JACK port at all | |
 | a device listed in `/etc/looppad-midi-owned` (the APC) | yes | **no** |
+| a Separate device | no | no |
 
 VirMIDI is asymmetric on purpose. padd writes unclaimed pad presses into it and
-the merger reads them out — that is how a button no plugin has addressed reaches
+the merger reads them out: that is how a button no plugin has addressed reaches
 the graph. Writing to its other side would close a ring, since virmidi is a
 loopback: `broadcaster -> virmidi -> merger -> ... -> broadcaster`, with nothing
 in either client that dedupes or counts hops.
 
-**The Launchpad needs no special case.** It is already excluded by the mechanism
-described under "Who owns the Launchpad": while `padd` owns it, the patched
-`alsa_seqmidi` bridge never registers a JACK port for it, so there is nothing
-for the merger to find. Adding a name test to the merger would be worse than
-useless — it would also exclude the device in the `launchpad_enabled=0` case,
-where it is *meant* to be an ordinary MIDI controller.
+**The Launchpad needs no special case.** While `padd` owns it, the patched
+`alsa_seqmidi` bridge never registers a JACK port for it (see "Who owns the
+Launchpad"), so there is nothing to link. The MIDI Ports window shows it as a
+control surface, without a choice. With `launchpad_enabled=0` it is an ordinary
+device and can be either.
 
-**What this costs.** A pedalboard saved in separated mode no longer round-trips:
-its per-device arcs are dropped, and re-saving writes the aggregated form. Serial
-MIDI is not advertised in aggregated mode either (`websocket_opened` skips
-`serial_midi_in`/`out`), which is irrelevant here — nothing on this device uses
-ttymidi.
+**A port has no name when it appears.** jack2's bridge calls
+`jack_port_register()` and only then `jack_port_set_alias()`, and the
+notification comes out of the first. The merger and broadcaster used to attach
+themselves from that notification, so on a hotplug the checks above had no name
+to look at, and a replugged APC could end up back on `All MIDI Out`. The router
+leaves a port alone until it has a name.
 
 ### Addressing one device anyway: `midi_out_<tag>`
 
-Aggregated mode's one real gap is that a plugin cannot say *which* device a
-stream is for. The only MIDI destination a pedalboard can draw a cable to is
-`All MIDI Out`, and that is `mod-midi-broadcaster`, which fans its input out to
-every physical MIDI input on the box. For a plugin driving one control surface
-that is wrong twice over.
+A plugin that drives one control surface should not depend on how the user set
+that device or drew the cables. `All MIDI Out` is `mod-midi-broadcaster`, which
+sends its input to every Shared device on the box, and for such a plugin that is
+wrong twice over.
 
 **A plugin MIDI output port whose symbol is `midi_out_<tag>` is connected
 straight to the one hardware playback port whose JACK alias carries `<tag>`, and
@@ -918,13 +929,12 @@ Three details are load-bearing:
   USB-resetting the APC: its ports came straight back with correct aliases and
   the grid stayed dark. The retry is bounded at 500 ms and stops as soon as every
   targeted port has found its hardware, which is normally the first pass.
-- **The broadcaster has to be told to stay off.** It cannot see plugin port
-  symbols, so it reads `/etc/looppad-midi-owned` instead — same format as
+- **All MIDI Out has to be told to stay off.** `looppad-midi-router` cannot see
+  plugin port symbols, so it reads `/etc/looppad-midi-owned` instead — same format as
   `/run/looppad-midi-ignore`, one case-insensitive substring per line, matched
-  against the port's first alias.
-  (`package/mod-midi-merger/0004-broadcaster-keep-off-devices-a-plugin-already-owns.patch`.)
-  Only the broadcaster: a device driven by a plugin still has buttons the graph
-  wants to hear about, so the merger keeps reading it.
+  against the device name in the port's first alias. Only for output: a device
+  driven by a plugin still has buttons the graph wants to hear about, so
+  `All MIDI In` keeps reading it.
 
 **What went wrong before this existed.** `lv2lp1` drives an APC mini mk2 from
 `midi_out_apc`, cabled to `All MIDI Out` for want of anything better. Its LED

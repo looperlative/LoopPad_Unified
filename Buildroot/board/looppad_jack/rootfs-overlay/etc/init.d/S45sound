@@ -90,7 +90,12 @@ case "$1" in
         # because this script owns module loading, and it has to be explicit
         # because there is no module autoloading in this image -- devtmpfs only,
         # no udev and no mdev.
-        modprobe snd-virmidi index=3 midi_devs=1 2>/dev/null || true
+        #
+        # With several USB controllers plugged in, one of them can have card 3
+        # before this runs, and then the module does not load. Any other slot
+        # will do: padd, the router and mod-ui all go by name.
+        modprobe snd-virmidi index=3 midi_devs=1 2>/dev/null \
+            || modprobe snd-virmidi midi_devs=1 2>/dev/null || true
 
         # Wait briefly for a card to appear
         i=0
