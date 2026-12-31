@@ -1,0 +1,85 @@
+effects: load one plugin at startup, whatever the pedalboard
+
+lv2lp1 starts its network services the first time it is loaded, and they stay
+until mod-host exits. So LooperlativeConfigure could not reach a unit whose
+pedalboard has no lv2lp1 on it.
+
+MOD_HOST_PRELOAD names a plugin to instantiate and free once, before the first
+command is handled. Not an effect that stays: lv2lp1 allows one instance, and a
+pedalboard has to be able to add it. Without the variable nothing changes, and a
+plugin that is missing or refuses to load is one line in the log.
+
+--- a/src/effects.c	2026-12-31 10:46:01.549306409 -0800
++++ b/src/effects.c	2026-12-31 10:46:01.597255891 -0800
+@@ -4986,6 +4986,42 @@
+     return SUCCESS;
+ }
+ 
++/*
++ * Load a plugin and release it again at once, for what its library does the
++ * first time: see MOD_HOST_PRELOAD in mod-host.c. It is never activated and has
++ * no JACK client, so it is not an effect and nobody else sees it.
++ */
++void effects_preload(const char *uri)
++{
++    LilvNode *plugin_uri = lilv_new_uri(g_lv2_data, uri);
++    const LilvPlugin *plugin = plugin_uri ? lilv_plugins_get_by_uri(g_plugins, plugin_uri) : NULL;
++
++    if (plugin == NULL)
++    {
++        printf("preload: %s is not installed\n", uri);
++    }
++    else
++    {
++        const LV2_Feature *features[] = {
++            &g_uri_map_feature, &g_urid_map_feature, &g_urid_unmap_feature, &g_options_feature, NULL
++        };
++        LilvInstance *instance = lilv_plugin_instantiate(plugin, g_sample_rate, features);
++
++        if (instance != NULL)
++        {
++            lilv_instance_free(instance);
++            printf("preload: %s loaded\n", uri);
++        }
++        else
++        {
++            printf("preload: %s could not be loaded\n", uri);
++        }
++    }
++
++    fflush(stdout);
++    lilv_node_free(plugin_uri);
++}
++
+ int effects_add(const char *uri, int instance)
+ {
+     unsigned int ports_count;
+--- a/src/effects.h	2026-12-31 10:46:01.544827723 -0800
++++ b/src/effects.h	2026-12-31 10:46:01.595568549 -0800
+@@ -136,6 +136,7 @@
+ int effects_init(void* client);
+ int effects_finish(int close_client);
+ int effects_add(const char *uri, int instance);
++void effects_preload(const char *uri);
+ int effects_remove(int effect_id);
+ int effects_preset_load(int effect_id, const char *uri);
+ int effects_preset_save(int effect_id, const char *dir, const char *file_name, const char *label);
+--- a/src/mod-host.c	2026-12-31 10:46:01.545884511 -0800
++++ b/src/mod-host.c	2026-12-31 10:46:01.597804969 -0800
+@@ -912,6 +912,16 @@
+     /* Verbose */
+     protocol_verbose(verbose);
+ 
++    /*
++     * One plugin to load and release before the first command, whatever the
++     * pedalboard. Here the sockets already listen, so mod-ui can connect and
++     * its first command simply waits; and commands run in this same thread, so
++     * none can add the plugin at the same moment.
++     */
++    const char* const preload = getenv("MOD_HOST_PRELOAD");
++    if (preload != NULL && preload[0] != '\0')
++        effects_preload(preload);
++
+     /* Report ready */
+     printf("mod-host ready!\n");
+     fflush(stdout);

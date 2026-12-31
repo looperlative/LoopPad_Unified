@@ -1,0 +1,151 @@
+Pedal Collection: narrow the list by type, collection and author
+
+With over 350 pedals a search box is not enough. Three lists above the pedals,
+each offering only what would find something and saying how many. They work
+together with each other and with the search, and are kept while a pedal's own
+page is open. "collection" is new in catalog.json; without it, brand is used.
+
+diff -ru a/html/js/collection.js b/html/js/collection.js
+--- a/html/js/collection.js	2026-12-30 14:00:57.027100183 -0800
++++ b/html/js/collection.js	2026-12-30 14:03:47.016643286 -0800
+@@ -55,6 +55,17 @@
+         '  background: #222; color: #fff; border: 1px solid #555; border-radius: 4px;',
+         '  box-sizing: border-box; font-size: 14px;',
+         '}',
++        '#collection-window .filters {',
++        '  display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px; margin-bottom: 20px;',
++        '}',
++        '#collection-window .filters label {',
++        '  display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; color: #999;',
++        '}',
++        '#collection-window .filters select {',
++        '  width: 200px; height: 36px; margin: 0; padding: 0 8px; background: #222; color: #fff;',
++        '  border: 1px solid #555; border-radius: 4px; box-sizing: border-box; font-size: 14px;',
++        '}',
++        '#collection-window .filters select.on { border-color: #d28be0; }',
+         '#collection-window .close {',
+         '  float: none; padding: 0 6px; background: none; border: 0; opacity: 1;',
+         '  font-size: 28px; line-height: 1; color: #fff; cursor: pointer; text-shadow: none;',
+@@ -132,6 +143,41 @@
+     var messages = {}       // pedal id -> {text, bad}, the outcome of the last try
+     var loads = 0
+ 
++    // What the list can be narrowed to. A pedal can be of several types, such as
++    // Filter and Equaliser.
++    var text = function (value) {
++        return typeof value === 'string' && value.trim() ? [value.trim()] : []
++    }
++    var filters = [
++        { label: 'Type', all: 'All types', of: function (p) {
++            return [].concat.apply([], p.category.map(text))
++        } },
++        { label: 'Collection', all: 'All collections', of: function (p) {
++            return text(p.collection || p.brand)
++        } },
++        { label: 'Author', all: 'All authors', of: function (p) { return text(p.author) } }
++    ]
++    var bar = $('<div class="filters">').hide().insertBefore(body)
++    filters.forEach(function (f) {
++        f.chosen = ''
++        f.select = $('<select>').change(function () {
++            f.chosen = f.select.val()
++            render()
++        })
++        bar.append($('<label>').append($('<span>').text(f.label), f.select))
++    })
++    var count = $('<span class="dim" role="status">').appendTo(bar)
++    var clear = $('<button class="plain">').text('Clear').click(function () {
++        clearFilters()
++        render()
++        filters[0].select.focus()
++    }).appendTo(bar)
++
++    var clearFilters = function () {
++        search.val('')
++        filters.forEach(function (f) { f.chosen = '' })
++    }
++
+     root.window({
+         windowManager: options.windowManager,
+         trigger: options.trigger,
+@@ -140,7 +186,7 @@
+         open: function () {
+             showing = null
+             messages = {}
+-            search.val('')
++            clearFilters()
+             self.load()
+         }
+     })
+@@ -328,6 +374,9 @@
+     // Built as nodes with .text(), never as HTML: the catalog comes from outside.
+ 
+     var say = function (text, bad) {
++        if (pedals === null) {
++            bar.hide()
++        }
+         body.empty().append($('<p class="message" role="status">').toggleClass('bad', !! bad).text(text))
+         if (bad) {
+             body.append($('<button class="action">').text('Try again').click(function () {
+@@ -345,6 +394,7 @@
+             return
+         }
+         search.toggle(! showing)
++        bar.toggle(! showing && pedals.length > 0)
+         if (showing) {
+             renderPedal(showing)
+         } else {
+@@ -352,14 +402,49 @@
+         }
+     }
+ 
++    var tally = function (f, list) {
++        var counts = new Map()
++        list.forEach(function (p) {
++            new Set(f.of(p)).forEach(function (name) {
++                counts.set(name, (counts.get(name) || 0) + 1)
++            })
++        })
++        return counts
++    }
++
++    // Offers only what would find something, and says how much.
++    var fillFilter = function (f, list) {
++        var counts = tally(f, list)
++        var names = Array.from(new Set(text(f.chosen).concat(Array.from(counts.keys())))).sort(function (a, b) { return a.localeCompare(b) })
++        f.select.empty().append($('<option value="">').text(f.all))
++        names.forEach(function (name) {
++            $('<option>').val(name).text(name + ' (' + (counts.get(name) || 0) + ')').appendTo(f.select)
++        })
++        f.select.val(f.chosen).toggleClass('on', f.chosen !== '')
++    }
++
+     var renderList = function () {
+         var words = search.val().toLowerCase().split(/\s+/)
+-        var found = pedals.filter(function (p) {
+-            var text = [p.name, p.brand, p.description].concat(p.category).join(' ').toLowerCase()
+-            return words.every(function (word) { return text.indexOf(word) >= 0 })
++        var matching = pedals.filter(function (p) {
++            var about = [p.name, p.brand, p.collection, p.author, p.description]
++                .concat(p.category).join(' ').toLowerCase()
++            return words.every(function (word) { return about.indexOf(word) >= 0 })
+         })
++        // Those that pass the search and every filter, other than the one given
++        var passing = function (except) {
++            return matching.filter(function (p) {
++                return filters.every(function (f) {
++                    return f === except || ! f.chosen || f.of(p).indexOf(f.chosen) >= 0
++                })
++            })
++        }
++        filters.forEach(function (f) { fillFilter(f, passing(f)) })
++        var found = passing()
++        count.text(found.length === pedals.length ? pedals.length + ' pedals'
++                                                  : found.length + ' of ' + pedals.length + ' pedals')
++        clear.toggle(found.length !== pedals.length || filters.some(function (f) { return f.chosen }))
+         if (found.length === 0) {
+-            say(pedals.length ? 'No pedals match your search.' : 'There are no pedals here yet.')
++            say(pedals.length ? 'No pedals match.' : 'There are no pedals here yet.')
+             return
+         }
+         var list = $('<div class="list">')

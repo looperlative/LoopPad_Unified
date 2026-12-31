@@ -31,6 +31,11 @@ FEEDBACK=5556     # mod-host uses PORT+1 for feedback
 # the out-of-Buildroot plugin directory (see tools/modplugins/).
 export LV2_PATH="/usr/lib/lv2:/data/mod/lv2"
 
+# mod-host loads and releases lv2lp1 once at startup, whatever the pedalboard:
+# that starts its network services, so LooperlativeConfigure can always reach
+# the unit. Not installed is one line in the log.
+export MOD_HOST_PRELOAD="http://looperlative.com/plugins/lp1"
+
 case "$1" in
     start)
         # pusa mode: pusalp1 owns the audio hardware and the pad, and none

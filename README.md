@@ -25,14 +25,14 @@ mode. (Some files and commands call MOD mode `jack`.)
 
 ## Install
 
-The newest release is **pi4-v2.0-rc3**, a test release:
+The newest release is **pi4-v2.0-rc4**, a test release:
 
 | Download | For |
 |---|---|
-| [Card image](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc3/looppad-pi4-v2.0-rc3.img.xz) | A new card |
-| [USB upgrade](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc3/looppad-pi4-v2.0-rc3-usb.zip) | Upgrading, with your loops and settings kept |
-| [USB rollback](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc3/looppad-pi4-v2.0-rc3-rollback-usb.zip) | Going back to LoopPad_OS |
-| [Source of the free programs](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc3/looppad-pi4-v2.0-rc3-sources.tar) | Not needed to use or build the system |
+| [Card image](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc4/looppad-pi4-v2.0-rc4.img.xz) | A new card |
+| [USB upgrade](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc4/looppad-pi4-v2.0-rc4-usb.zip) | Upgrading, with your loops and settings kept |
+| [USB rollback](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc4/looppad-pi4-v2.0-rc4-rollback-usb.zip) | Going back to LoopPad_OS |
+| [Source of the free programs](https://upgrade.looperlative.com/LoopPad/pi4-v2.0-rc4/looppad-pi4-v2.0-rc4-sources.tar) | Not needed to use or build the system |
 
 Add `.sha256` to a link for its checksum. What is new in each release is on the
 Releases page of this repository.

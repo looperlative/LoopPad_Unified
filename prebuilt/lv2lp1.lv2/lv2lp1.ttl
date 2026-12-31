@@ -49,7 +49,7 @@
 	# source tree -- only the staged copy under build/ is, and the makefile
 	# fails the build if a placeholder ever survives into it.
 	lv2:minorVersion 3 ;
-	lv2:microVersion 910 ;
+	lv2:microVersion 920 ;
 	rdfs:comment """Eight track audio looper.
 
 Only one instance is supported: the engine keeps its state in globals and

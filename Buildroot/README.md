@@ -1130,6 +1130,21 @@ in the upgraders themselves. The details:
 - `restore-data.sh` from an old backup brings back the old stamp, so the next
   boot reinstalls the image's set.
 
+**It is loaded at startup in jack mode, on the pedalboard or not.** `S65modhost`
+names it in `MOD_HOST_PRELOAD`, and mod-host loads and releases it once before
+the first command. Its network services (UDP 4070 and 5667, TCP 5669) start then
+and run until mod-host exits, so LooperlativeConfigure can reach the unit with
+any pedalboard. Three things to know:
+
+- No instance stays behind. `lv2lp1` allows only one, and a pedalboard must be
+  able to add it.
+- With `lv2lp1` on no pedalboard, configuration and files work, and looper
+  commands are ignored: no audio reaches the looper. This needs `lv2lp1` 3.92;
+  3.91 is found on the network, but answers no configuration request.
+- It costs about 10 MB and less than 0.1 s at startup (measured on a Pi 4). The
+  256 MB of loop memory is taken when a pedalboard first uses `lv2lp1`, and
+  stays taken until mod-host exits, as before.
+
 Three non-obvious points, all documented at length in `tools/modplugins/`:
 
 - The mda URI is a **compile-time define**. Grafting MOD's metadata onto
